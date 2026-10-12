@@ -207,7 +207,7 @@ async function enterTimeMode() {
 // species sections in species mode. The species sections stay visible
 // (with a prompt until a species is picked), so these links are always
 // available for navigation — Map only when the CSV has coordinates.
-function syncHeaderNav(species) {
+export function syncHeaderNav(species) {
     const mapAvailable =
         state.explorer &&
         typeof state.explorer.map_available === "function" &&

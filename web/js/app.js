@@ -15,7 +15,7 @@ import {
     setLang,
     t,
 } from "./i18n.js";
-import { registerMode } from "./modes.js";
+import { currentMode, registerMode, setMode, showMode } from "./modes.js";
 import {
     applySpeciesText,
     enterSpecies,
@@ -25,6 +25,7 @@ import {
     navLinks,
     renderSpecies,
     spEl,
+    syncHeaderNav,
     TIME_SECTIONS,
     timeChartsRenderable,
     updateOpenTimeButton,
@@ -57,7 +58,14 @@ import {
 } from "./time.js";
 import { escHtml, renderInlineMarkdown } from "./util.js";
 
-let wasmReady = false;
+let chartonLoading = null;
+// The table the page has open: its bytes (the review model reads them as they
+// are), text (for the charts), and where it came from. `analysisTable` is the
+// table the charting model was last built from.
+let currentTable = null;
+let analysisTable = null;
+let reviewModule = null;
+const reviewTab = document.getElementById("mode-review");
 const langSelect = document.getElementById("lang-select");
 const heroTitle = document.getElementById("hero-title");
 const introLede = document.getElementById("intro-lede");
@@ -190,6 +198,7 @@ function applyStaticText() {
     document.documentElement.lang = currentLang;
     document.title = t("static", "page_title");
     langSelect.value = currentLang;
+    reviewTab.textContent = t("review", "mode");
     langSelect.setAttribute(
         "aria-label",
         t("static", "lang_label"),
@@ -302,6 +311,7 @@ function applyLanguage() {
         updateOpenTimeButton();
         renderSpecies();
     }
+    reviewModule?.applyText();
 }
 
 async function loadExplorer(
@@ -310,9 +320,7 @@ async function loadExplorer(
     source = null,
     pathIndex = -1,
 ) {
-    if (!wasmReady) {
-        throw new Error(t("error", "wasm_not_ready"));
-    }
+    await ensureCharton();
 
     clearError();
     lastAttempt = { csvText, sourceLabel, source };
@@ -325,6 +333,7 @@ async function loadExplorer(
     // time-analysis model is built lazily (on first render / scope).
     const nextExplorer = new WasmExplorer(csvText, pathIndex);
     const light = JSON.parse(nextExplorer.light_metadata_json());
+    analysisTable = currentTable;
 
     state.explorer = nextExplorer;
     state.metadata = light;
@@ -414,8 +423,7 @@ async function openLocalCsvFromDisk() {
     }
 
     const file = await handle.getFile();
-    const csvText = await file.text();
-    await loadExplorer(csvText, file.name, {
+    await loadTable(file, {
         kind: "file-handle",
         label: file.name,
         handle,
@@ -432,10 +440,8 @@ async function reloadCurrentSource() {
 
     if (lastSource.kind === "file-handle") {
         const file = await lastSource.handle.getFile();
-        const csvText = await file.text();
-        await loadExplorer(
-            csvText,
-            file.name,
+        await loadTable(
+            file,
             {
                 kind: "file-handle",
                 label: file.name,
@@ -449,13 +455,38 @@ async function reloadCurrentSource() {
     csvUploadInput.click();
 }
 
+// Read a picked or dropped file and open it in the current mode. The charts
+// are built now unless Review is open; Review never needs them.
+async function loadTable(file, source, pathIndex = -1) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let csvText;
+    try {
+        csvText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+        showErrorKey("not_utf8");
+        return;
+    }
+    currentTable = { bytes, name: file.name, text: csvText, source, pathIndex };
+    spEl.switch.classList.remove("hidden");
+    if (currentMode() === "review") {
+        // Whether the table has species is known once the charts are built;
+        // until then let the tab try (it falls back to Time if not).
+        spEl.speciesTab.disabled = false;
+        lastSource = source;
+        lastSourceLabel = file.name;
+        updateSourceControls();
+        await enterReview();
+        return;
+    }
+    await loadExplorer(csvText, file.name, source, pathIndex);
+}
+
 async function loadFromFile(file) {
     if (!file) {
         return;
     }
     try {
-        const csvText = await file.text();
-        await loadExplorer(csvText, file.name, {
+        await loadTable(file, {
             kind: "upload",
             label: file.name,
         });
@@ -631,22 +662,81 @@ langSelect.addEventListener("change", async () => {
     }
 });
 
+// Time and Species share the charting model. It is built when a table opens
+// in either of them, or on first entry if the table was opened in Review.
+async function enterAnalysis(id) {
+    setHash("");
+    if (currentTable && analysisTable !== currentTable) {
+        showMode("time");
+        try {
+            await loadExplorer(
+                currentTable.text,
+                currentTable.name,
+                currentTable.source,
+                currentTable.pathIndex,
+            );
+        } catch (error) {
+            reportLoadError(error);
+            return;
+        }
+        if (id === "time") syncHeaderNav(false);
+        else await setMode(id);
+        return;
+    }
+    if (!currentTable) return;
+    return id === "time" ? enterTime() : enterSpecies();
+}
+
+async function enterReview() {
+    setHash("#review");
+    for (const link of Object.values(navLinks)) {
+        link.hidden = link !== navLinks.upload;
+    }
+    try {
+        reviewModule ??= await import("./review.js");
+        await reviewModule.open(currentTable);
+    } catch (error) {
+        showError(error && error.message ? error.message : String(error));
+    }
+}
+
+// `#review` opens the page in Review, so a link (Waxbill's) can land there.
+function setHash(hash) {
+    if (location.hash !== hash) {
+        history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
+    }
+}
+
+function ensureCharton() {
+    chartonLoading ??= init().then(updateSourceControls);
+    return chartonLoading;
+}
+
 registerMode("time", {
     tab: spEl.timeTab,
     sections: TIME_SECTIONS,
-    enter: enterTime,
+    enter: () => enterAnalysis("time"),
 });
 registerMode("species", {
     tab: spEl.speciesTab,
     sections: ["section-species"],
-    enter: enterSpecies,
+    enter: () => enterAnalysis("species"),
+});
+registerMode("review", {
+    tab: reviewTab,
+    sections: ["section-review"],
+    enter: enterReview,
 });
 
 try {
     applyLanguage();
-    await init();
-    wasmReady = true;
-    updateSourceControls();
+    if (location.hash === "#review") {
+        spEl.switch.classList.remove("hidden");
+        updateSourceControls();
+        await setMode("review");
+    } else {
+        await ensureCharton();
+    }
 } catch (error) {
     showError(
         error && error.message ? error.message : String(error),

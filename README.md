@@ -18,6 +18,13 @@ CSV, then shows an overview heatmap across deployments, a per-deployment detail
 scatter, an hour-of-day heatmap, and a deployments inventory, and it can export
 a `trap_info` template.
 
+The **Review** tab (`/#review`) is for a Serval `tags.csv`: filter its files by
+species, individual, rating, deployment, folder and date, correct ratings,
+species and individuals, and export a table that `serval xmp write` applies to
+the XMP files. A changed file is exported with all of its rows, and an edit
+`xmp write` cannot express (removing a file's last species) is refused. Edits
+are kept in the browser until exported.
+
 It is built in Rust with [`polars`](https://pola.rs) and
 [`charton`](https://crates.io/crates/charton), compiled to WebAssembly via
 `wasm-bindgen`. The same browser bundle ships two ways:
@@ -37,9 +44,9 @@ keeps deployment GPS coordinates on your machine.
 
 ## Run
 
-> First-time setup: the binary embeds the browser bundle from `web/pkg/` at
-> compile time, so build it once with `wasm-pack` (see [Build](#build)) before
-> running `cargo run` on a fresh checkout.
+> First-time setup: the binary embeds the browser bundle from `web/pkg/` and
+> `web/pkg-review/` at compile time, so build both once with `wasm-pack` (see
+> [Build](#build)) before running `cargo run` on a fresh checkout.
 
 Start the local WASM server:
 
@@ -55,11 +62,13 @@ cargo run -- serve-wasm --bind 127.0.0.1:8787
 
 ## Build
 
-Rebuild the browser bundle:
+Rebuild the browser bundle (the charts, then the review model):
 
 ```bash
 cd web
 wasm-pack build --release --target web --out-dir pkg
+cd ../review
+wasm-pack build --release --target web --out-dir ../web/pkg-review
 ```
 
 Build the native binary:
@@ -67,4 +76,14 @@ Build the native binary:
 ```bash
 cd ..
 cargo build --release
+```
+
+The review model has its own tests, and a round-trip test against Serval that
+needs a table whose paths exist on your machine:
+
+```bash
+cd review
+cargo test
+CARACAL_ROUNDTRIP_TABLE=/path/to/tags.csv SERVAL_BIN=serval \
+  cargo test --test roundtrip -- --ignored
 ```

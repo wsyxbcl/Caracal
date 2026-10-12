@@ -18,6 +18,7 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/js/errors.js", JS, include_bytes!("../web/js/errors.js")),
     ("/js/i18n.js", JS, include_bytes!("../web/js/i18n.js")),
     ("/js/modes.js", JS, include_bytes!("../web/js/modes.js")),
+    ("/js/review.js", JS, include_bytes!("../web/js/review.js")),
     ("/js/species.js", JS, include_bytes!("../web/js/species.js")),
     ("/js/state.js", JS, include_bytes!("../web/js/state.js")),
     ("/js/time.js", JS, include_bytes!("../web/js/time.js")),
@@ -26,6 +27,12 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/vendor/leaflet.css", "text/css; charset=utf-8", include_bytes!("../web/vendor/leaflet.css")),
     ("/vendor/leaflet.js", JS, include_bytes!("../web/vendor/leaflet.js")),
     ("/pkg/serval_charton_web.js", JS, include_bytes!("../web/pkg/serval_charton_web.js")),
+    ("/pkg-review/caracal_review.js", JS, include_bytes!("../web/pkg-review/caracal_review.js")),
+    (
+        "/pkg-review/caracal_review_bg.wasm",
+        "application/wasm",
+        include_bytes!("../web/pkg-review/caracal_review_bg.wasm"),
+    ),
     (
         "/pkg/serval_charton_web_bg.wasm",
         "application/wasm",
@@ -251,8 +258,10 @@ mod tests {
             }
             seen.push(path);
         }
-        // The wasm is fetched by the generated glue, not imported.
+        // The wasm files are fetched by the generated glue, not imported.
         assert_eq!(route("/pkg/serval_charton_web_bg.wasm").status_code, 200);
+        assert_eq!(route("/pkg-review/caracal_review_bg.wasm").status_code, 200);
+        assert!(seen.contains(&"/js/review.js".to_string()));
         assert!(seen.contains(&"/js/species.js".to_string()));
         assert!(seen.contains(&"/vendor/leaflet.js".to_string()));
     }
@@ -266,7 +275,7 @@ mod tests {
 
     fn relative_references(text: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for marker in ["src=\"", "href=\"", "from \""] {
+        for marker in ["src=\"", "href=\"", "from \"", "import(\""] {
             for (index, _) in text.match_indices(marker) {
                 let rest = &text[index + marker.len()..];
                 let value = &rest[..rest.find('"').unwrap_or(0)];

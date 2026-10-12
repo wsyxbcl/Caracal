@@ -243,6 +243,14 @@
                     >
                         Species analysis
                     </button>
+                    <button
+                        class="mode-tab"
+                        id="mode-review"
+                        type="button"
+                        role="tab"
+                    >
+                        Review
+                    </button>
                 </div>
 
                 <section class="panel hidden" id="time-scope">
@@ -519,6 +527,44 @@
                             <span class="mono">camera_days</span> columns.
                         </p>
                         <div id="species-map"></div>
+                    </div>
+                </section>
+
+                <section class="panel hidden" id="section-review">
+                    <h2 id="review-title">Review and edit</h2>
+                    <p id="review-copy"></p>
+                    <div class="placeholder" id="review-empty"></div>
+                    <div class="hidden" id="review-body">
+                        <div class="rv-bar">
+                            <p class="rv-summary" id="review-summary" aria-live="polite"></p>
+                            <div class="rv-actions">
+                                <label class="rv-order">
+                                    <span id="review-order-label">Order</span>
+                                    <select id="review-order">
+                                        <option value="time"></option>
+                                        <option value="deployment"></option>
+                                        <option value="name"></option>
+                                    </select>
+                                </label>
+                                <button class="secondary" id="review-undo" type="button"></button>
+                                <button class="secondary" id="review-export-shown" type="button"></button>
+                                <button class="secondary" id="review-export-changed" type="button"></button>
+                                <button id="review-export-all" type="button"></button>
+                            </div>
+                        </div>
+                        <p class="rv-note hidden" id="review-note"></p>
+                        <p class="rv-hint" id="review-export-hint"></p>
+                        <div class="rv-layout">
+                            <div class="rv-filters" id="review-filters"></div>
+                            <div class="rv-main">
+                                <div class="rv-batch hidden" id="review-batch"></div>
+                                <div class="table-wrap">
+                                    <table class="rv-table" id="review-list"></table>
+                                </div>
+                                <div class="rv-pager hidden" id="review-pager"></div>
+                                <p class="rv-hint" id="review-keys"></p>
+                            </div>
+                        </div>
                     </div>
                 </section>
             </div>

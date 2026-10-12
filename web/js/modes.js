@@ -2,6 +2,9 @@
 // enter itself; switching shows its sections and hides every other mode's.
 
 const modes = new Map(); // id -> { tab, sections, enter }
+let current = null;
+
+export const currentMode = () => current;
 
 export function registerMode(id, { tab, sections, enter }) {
     modes.set(id, { tab, sections, enter });
@@ -13,6 +16,7 @@ export function registerMode(id, { tab, sections, enter }) {
 // Show a mode's tab and sections without entering it, for a view that sets
 // itself up (a species' time analysis is shown under the Time tab).
 export function showMode(id) {
+    current = id;
     for (const [other, mode] of modes) {
         const on = other === id;
         mode.tab.classList.toggle("is-active", on);
