@@ -1,0 +1,625 @@
+//! One record per media file, merged from the table's rows (after Waxbill's
+//! `browse/records.rs`), with filters and faceted counts: each facet's values
+//! are counted under every filter except its own.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::deploy_path;
+use crate::table::Table;
+
+/// A species and an individual from one row; either may be empty.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Pair {
+    pub species: String,
+    pub individual: String,
+}
+
+/// What the panel can change on a file.
+#[derive(Clone, Debug, Serialize)]
+pub struct Labels {
+    pub pairs: Vec<Pair>,
+    /// -1 (rejected) to 5; 0 is "no rating", None is an empty cell.
+    pub rating: Option<i8>,
+}
+
+impl Labels {
+    pub fn species(&self) -> Vec<&str> {
+        distinct(self.pairs.iter().map(|pair| pair.species.as_str()))
+    }
+
+    pub fn individuals(&self) -> Vec<&str> {
+        distinct(self.pairs.iter().map(|pair| pair.individual.as_str()))
+    }
+
+    /// Same labels, whatever the order of the pairs.
+    pub fn same_as(&self, other: &Labels) -> bool {
+        let sorted = |labels: &Labels| {
+            let mut pairs = labels.pairs.clone();
+            pairs.sort();
+            pairs
+        };
+        self.rating == other.rating && sorted(self) == sorted(other)
+    }
+}
+
+fn distinct<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    for value in values {
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
+}
+
+pub struct Record {
+    /// The media path as the table names it, without a sidecar's `.xmp`. Rows
+    /// naming the media or its sidecar are the same file, as in Serval.
+    pub media: String,
+    pub name: String,
+    /// The folder below what every file's folder shares ("DQ01/100MEDIA").
+    pub folder: String,
+    pub deployment: String,
+    pub datetime: String,
+    pub video: bool,
+    /// The table rows this file came from, in table order.
+    pub rows: Vec<usize>,
+    pub original: Labels,
+    pub current: Labels,
+}
+
+impl Record {
+    pub fn changed(&self) -> bool {
+        !self.current.same_as(&self.original)
+    }
+}
+
+/// Where each file's deployment came from.
+#[derive(Clone, Debug, Serialize)]
+pub struct DeploymentSource {
+    pub from_column: bool,
+    /// The path level used (1-based), when derived from the path.
+    pub level: Option<i32>,
+    pub detected: Option<i32>,
+    /// The directory levels of a sample path, for a chooser.
+    pub levels: Vec<String>,
+}
+
+/// The columns the model reads and the export writes.
+pub struct Columns {
+    pub path: usize,
+    pub species: usize,
+    pub individual: Option<usize>,
+    pub rating: Option<usize>,
+    pub datetime: Option<usize>,
+    pub deployment: Option<usize>,
+    /// Per-observation columns: they belong to one species or individual, so a
+    /// regenerated row takes them from the original row with the same pair.
+    pub observation: Vec<usize>,
+}
+
+impl Columns {
+    fn find(table: &Table) -> Result<Columns> {
+        let Some(path) = table.column("path") else {
+            bail!("missing-column: the table has no 'path' column");
+        };
+        let Some(species) = table.column("species") else {
+            bail!("missing-column: the table has no 'species' column");
+        };
+        Ok(Columns {
+            path,
+            species,
+            individual: table.column("individual"),
+            rating: table.column("rating"),
+            datetime: table.column("datetime").or_else(|| table.column("datetime_original")),
+            deployment: table.column("deployment"),
+            observation: ["count", "sex", "bodypart"]
+                .iter()
+                .filter_map(|name| table.column(name))
+                .collect(),
+        })
+    }
+}
+
+pub struct Records {
+    pub table: Table,
+    pub columns: Columns,
+    pub all: Vec<Record>,
+    /// For each table row, its record.
+    pub row_record: Vec<usize>,
+    pub deployment_source: DeploymentSource,
+}
+
+/// Serval's reading of a rating cell: a whole number from -1 to 5 ("3.0" is 3).
+pub fn parse_rating(text: &str) -> Option<i8> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|r| r.fract() == 0.0 && (-1.0..=5.0).contains(r))
+        .map(|r| r as i8)
+}
+
+/// The media a path names: the path itself, or a sidecar's path without `.xmp`.
+pub fn media_of(path: &str) -> &str {
+    let cut = path.len().saturating_sub(4);
+    if path.len() > 4 && path.is_char_boundary(cut) && path[cut..].eq_ignore_ascii_case(".xmp") {
+        &path[..cut]
+    } else {
+        path
+    }
+}
+
+fn components(path: &str) -> Vec<&str> {
+    path.split(['/', '\\']).collect()
+}
+
+impl Records {
+    /// `level` forces the deployment's path level when the table has no
+    /// `deployment` column; `None` detects it as the time analysis does.
+    pub fn from_table(table: Table, level: Option<i32>) -> Result<Records> {
+        let columns = Columns::find(&table)?;
+        let mut by_media: HashMap<String, usize> = HashMap::new();
+        let mut all: Vec<Record> = Vec::new();
+        let mut row_record = Vec::with_capacity(table.rows.len());
+        for row in 0..table.rows.len() {
+            let path = table.cell(row, Some(columns.path));
+            let media = media_of(path).to_string();
+            let index = *by_media.entry(media.clone()).or_insert_with(|| {
+                let parts = components(&media);
+                let name = parts.last().copied().unwrap_or("").to_string();
+                let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
+                all.push(Record {
+                    media,
+                    video: matches!(extension.as_str(), "mp4" | "mov" | "avi"),
+                    name,
+                    folder: String::new(),
+                    deployment: String::new(),
+                    datetime: String::new(),
+                    rows: Vec::new(),
+                    original: Labels { pairs: Vec::new(), rating: None },
+                    current: Labels { pairs: Vec::new(), rating: None },
+                });
+                all.len() - 1
+            });
+            row_record.push(index);
+            let record = &mut all[index];
+            record.rows.push(row);
+            let pair = Pair {
+                species: table.cell(row, Some(columns.species)).to_string(),
+                individual: table.cell(row, columns.individual).to_string(),
+            };
+            if !record.original.pairs.contains(&pair) {
+                record.original.pairs.push(pair);
+            }
+            if record.original.rating.is_none() {
+                record.original.rating = parse_rating(table.cell(row, columns.rating));
+            }
+            if record.datetime.is_empty() {
+                record.datetime = table.cell(row, columns.datetime).to_string();
+            }
+            if record.deployment.is_empty() && columns.deployment.is_some() {
+                record.deployment = table.cell(row, columns.deployment).to_string();
+            }
+        }
+        if all.iter().any(|record| record.media.is_empty()) {
+            bail!("missing-path: some rows have an empty 'path'");
+        }
+        for record in &mut all {
+            // A row with nothing in it says nothing when the file has other rows.
+            if record.original.pairs.len() > 1 {
+                record.original.pairs.retain(|pair| !(pair.species.is_empty() && pair.individual.is_empty()));
+            }
+            record.current = record.original.clone();
+        }
+
+        let deployment_source = if columns.deployment.is_some() {
+            DeploymentSource { from_column: true, level: None, detected: None, levels: Vec::new() }
+        } else {
+            let paths: Vec<&str> = all.iter().map(|record| record.media.as_str()).collect();
+            let levels = paths
+                .first()
+                .map(|path| deploy_path::get_path_levels(path.to_string()))
+                .unwrap_or_default();
+            let max = levels.len() as i32;
+            let detected = deploy_path::detect_deployment_path_index(&paths);
+            // As the time analysis does: the caller's choice, the detected level,
+            // else the folder just above the file.
+            let chosen = level
+                .filter(|l| (1..=max).contains(l))
+                .or(detected.filter(|l| (1..=max).contains(l)))
+                .unwrap_or(max);
+            for record in &mut all {
+                // Unlike the charts, a path at another depth does not stop the
+                // review: that file just has no deployment.
+                record.deployment = deploy_path::deployment_from_path(&record.media, chosen).unwrap_or_default();
+            }
+            DeploymentSource { from_column: false, level: (max > 0).then_some(chosen), detected, levels }
+        };
+
+        // Folders below the common prefix of every file's folder.
+        let parents: Vec<Vec<&str>> = all
+            .iter()
+            .map(|record| {
+                let parts = components(&record.media);
+                parts[..parts.len().saturating_sub(1)].to_vec()
+            })
+            .collect();
+        let shared = parents.iter().skip(1).fold(parents.first().map_or(0, Vec::len), |shared, parent| {
+            shared.min(parent.len()).min(
+                parents[0].iter().zip(parent).take_while(|(a, b)| a == b).count(),
+            )
+        });
+        let folders: Vec<String> = parents
+            .iter()
+            .map(|parent| {
+                let below = parent[shared.min(parent.len())..].join("/");
+                if below.is_empty() { parent.last().copied().unwrap_or("").to_string() } else { below }
+            })
+            .collect();
+        for (record, folder) in all.iter_mut().zip(folders) {
+            record.folder = folder;
+        }
+
+        Ok(Records { table, columns, all, row_record, deployment_source })
+    }
+
+    pub fn changed_count(&self) -> usize {
+        self.all.iter().filter(|record| record.changed()).count()
+    }
+
+    /// Values seen in a field, most used first, for suggestions.
+    pub fn values(&self, individuals: bool) -> Vec<(String, usize)> {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for record in &self.all {
+            let values = if individuals { record.current.individuals() } else { record.current.species() };
+            for value in values {
+                *counts.entry(value).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// The records the filters keep, in `order`.
+    pub fn query(&self, filters: &Filters, order: Order) -> Vec<usize> {
+        let query = Query::new(filters);
+        let mut kept: Vec<usize> = (0..self.all.len()).filter(|&i| query.keeps(&self.all[i], None)).collect();
+        let by_time = |a: &Record, b: &Record| a.datetime.cmp(&b.datetime).then_with(|| a.media.cmp(&b.media));
+        match order {
+            Order::Time => kept.sort_by(|&a, &b| by_time(&self.all[a], &self.all[b])),
+            Order::Deployment => kept.sort_by(|&a, &b| {
+                natural(&self.all[a].deployment, &self.all[b].deployment).then_with(|| by_time(&self.all[a], &self.all[b]))
+            }),
+            Order::Name => kept.sort_by(|&a, &b| {
+                natural(&self.all[a].name, &self.all[b].name).then_with(|| self.all[a].media.cmp(&self.all[b].media))
+            }),
+        }
+        kept
+    }
+
+    pub fn keeps(&self, index: usize, filters: &Filters) -> bool {
+        Query::new(filters).keeps(&self.all[index], None)
+    }
+
+    pub fn counts(&self, filters: &Filters) -> Counts {
+        let query = Query::new(filters);
+        let mut species: HashMap<&str, usize> = HashMap::new();
+        let mut individuals: HashMap<&str, usize> = HashMap::new();
+        let mut deployments: HashMap<&str, usize> = HashMap::new();
+        let mut folders: HashMap<&str, usize> = HashMap::new();
+        let mut counts = Counts::default();
+        for record in &self.all {
+            let labels = &record.current;
+            if query.keeps(record, None) {
+                counts.total += 1;
+                counts.changed += record.changed() as usize;
+            }
+            if query.keeps(record, Some(Facet::Species)) {
+                let values = labels.species();
+                if values.is_empty() {
+                    *species.entry("").or_default() += 1;
+                }
+                for value in values {
+                    *species.entry(value).or_default() += 1;
+                }
+            }
+            if query.keeps(record, Some(Facet::Individual)) {
+                let values = labels.individuals();
+                if values.is_empty() {
+                    *individuals.entry("").or_default() += 1;
+                }
+                for value in values {
+                    *individuals.entry(value).or_default() += 1;
+                }
+            }
+            if query.keeps(record, Some(Facet::Rating)) {
+                counts.ratings[(rating_bucket(labels.rating) + 1) as usize] += 1;
+            }
+            if query.keeps(record, Some(Facet::Deployment)) {
+                *deployments.entry(&record.deployment).or_default() += 1;
+            }
+            if query.keeps(record, Some(Facet::Folder)) {
+                *folders.entry(&record.folder).or_default() += 1;
+            }
+        }
+        let most_first = |map: HashMap<&str, usize>| {
+            let mut out: Vec<(String, usize)> = map.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
+            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            out
+        };
+        let by_name = |map: HashMap<&str, usize>| {
+            let mut out: Vec<(String, usize)> = map.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
+            out.sort_by(|a, b| natural(&a.0, &b.0));
+            out
+        };
+        counts.species = most_first(species);
+        counts.individuals = most_first(individuals);
+        counts.deployments = by_name(deployments);
+        counts.folders = by_name(folders);
+        counts
+    }
+}
+
+/// The rating a filter sees: an empty cell counts as no rating.
+pub fn rating_bucket(rating: Option<i8>) -> i8 {
+    rating.unwrap_or(0)
+}
+
+/// What the filters keep; an empty list keeps everything. `""` in species or
+/// individuals selects files with none.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub species: Vec<String>,
+    pub individuals: Vec<String>,
+    pub ratings: Vec<i8>,
+    pub deployments: Vec<String>,
+    pub folders: Vec<String>,
+    /// Inclusive dates, `yyyy-mm-dd`; empty is open.
+    pub from: String,
+    pub to: String,
+    /// Only files the user has changed.
+    pub changed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    Time,
+    Deployment,
+    Name,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Facet {
+    Species,
+    Individual,
+    Rating,
+    Deployment,
+    Folder,
+}
+
+struct Query<'a> {
+    filters: &'a Filters,
+    species: HashSet<&'a str>,
+    individuals: HashSet<&'a str>,
+    deployments: HashSet<&'a str>,
+    folders: HashSet<&'a str>,
+}
+
+impl<'a> Query<'a> {
+    fn new(filters: &'a Filters) -> Self {
+        let set = |values: &'a [String]| values.iter().map(String::as_str).collect();
+        Query {
+            filters,
+            species: set(&filters.species),
+            individuals: set(&filters.individuals),
+            deployments: set(&filters.deployments),
+            folders: set(&filters.folders),
+        }
+    }
+
+    fn keeps(&self, record: &Record, skip: Option<Facet>) -> bool {
+        let labels = &record.current;
+        let any_of = |wanted: &HashSet<&str>, values: Vec<&str>| {
+            wanted.is_empty()
+                || (values.is_empty() && wanted.contains(""))
+                || values.iter().any(|value| wanted.contains(value))
+        };
+        let filters = self.filters;
+        (skip == Some(Facet::Species) || any_of(&self.species, labels.species()))
+            && (skip == Some(Facet::Individual) || any_of(&self.individuals, labels.individuals()))
+            && (skip == Some(Facet::Rating)
+                || filters.ratings.is_empty()
+                || filters.ratings.contains(&rating_bucket(labels.rating)))
+            && (skip == Some(Facet::Deployment)
+                || self.deployments.is_empty()
+                || self.deployments.contains(record.deployment.as_str()))
+            && (skip == Some(Facet::Folder)
+                || self.folders.is_empty()
+                || self.folders.contains(record.folder.as_str()))
+            && in_range(&record.datetime, &filters.from, &filters.to)
+            && (!filters.changed || record.changed())
+    }
+}
+
+/// `yyyy-mm-dd` from a datetime written with `-`, `/` or `:` between the date
+/// parts; None when it is not one.
+pub fn date_of(datetime: &str) -> Option<String> {
+    let date: String = datetime.trim().chars().take(10).collect();
+    let bytes = date.as_bytes();
+    let shaped = bytes.len() == 10
+        && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| bytes[i].is_ascii_digit())
+        && [4, 7].iter().all(|&i| matches!(bytes[i], b'-' | b'/' | b':'));
+    shaped.then(|| date.replace(['/', ':'], "-"))
+}
+
+fn in_range(datetime: &str, from: &str, to: &str) -> bool {
+    if from.is_empty() && to.is_empty() {
+        return true;
+    }
+    // A file without a readable date is outside every date range.
+    date_of(datetime).is_some_and(|date| (from.is_empty() || date.as_str() >= from) && (to.is_empty() || date.as_str() <= to))
+}
+
+/// Text order with digit runs compared as numbers: DQ2 before DQ10.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let take = |chars: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut run = String::new();
+                    while let Some(c) = chars.peek().copied().filter(char::is_ascii_digit) {
+                        run.push(c);
+                        chars.next();
+                    }
+                    run
+                };
+                let (x, y) = (take(&mut a), take(&mut b));
+                let (xt, yt) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+                let order = xt.len().cmp(&yt.len()).then_with(|| xt.cmp(yt)).then_with(|| x.len().cmp(&y.len()));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(&y);
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+/// Counts per value of each facet under the other facets' filters, plus how
+/// many files every filter keeps and how many of those are changed.
+#[derive(Default, Serialize)]
+pub struct Counts {
+    pub total: usize,
+    pub changed: usize,
+    pub species: Vec<(String, usize)>,
+    pub individuals: Vec<(String, usize)>,
+    /// Ratings -1 (rejected) to 5, with 0 counting empty cells too.
+    pub ratings: [usize; 7],
+    pub deployments: Vec<(String, usize)>,
+    pub folders: Vec<(String, usize)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn records(text: &str) -> Records {
+        Records::from_table(Table::parse(text.as_bytes()).unwrap(), None).unwrap()
+    }
+
+    fn find<'a>(records: &'a Records, name: &str) -> &'a Record {
+        records.all.iter().find(|r| r.name == name).unwrap()
+    }
+
+    /// Waxbill's `rows_merge_per_file_and_counts_are_faceted`, unchanged in substance.
+    #[test]
+    fn rows_merge_per_file_and_counts_are_faceted() {
+        let r = records(
+            "path,species,individual,rating\n\
+             /d/DQ01/a.jpg,Snow leopard,SL01,5\n\
+             /d/DQ01/a.jpg,Blue sheep,,5\n\
+             /d/DQ02/b.jpg,Snow leopard,,\n\
+             /d/DQ02/c.jpg.xmp,,,3\n",
+        );
+        assert_eq!(r.all.len(), 3);
+        let a = find(&r, "a.jpg");
+        assert_eq!(
+            (a.current.species().len(), a.current.rating, a.deployment.as_str(), a.folder.as_str()),
+            (2, Some(5), "DQ01", "DQ01")
+        );
+        assert!(r.all.iter().any(|x| x.media == "/d/DQ02/c.jpg" && x.rows == [3]));
+
+        let filters = Filters { species: vec!["Snow leopard".into()], ..Default::default() };
+        assert_eq!(r.query(&filters, Order::Time).len(), 2);
+        let counts = r.counts(&filters);
+        // The species list still counts every species (its own filter is not applied) …
+        assert!(counts.species.contains(&("Blue sheep".to_string(), 1)));
+        // … while the rating list counts only snow leopards: b unrated, a rated 5.
+        assert_eq!(counts.ratings, [0, 1, 0, 0, 0, 0, 1]);
+        assert_eq!(counts.total, 2);
+    }
+
+    #[test]
+    fn windows_paths_split_on_backslashes() {
+        // std::path on wasm32 is Unix: a Windows path would be one component.
+        let r = records(
+            "path,species\n\
+             D:\\survey\\col\\DQ01\\100MEDIA\\IMG_0001.JPG,Snow leopard\n\
+             D:\\survey\\col\\DQ02\\100MEDIA\\IMG_0001.JPG.XMP,Pika spp.\n",
+        );
+        assert_eq!(r.all.len(), 2);
+        let second = &r.all[1];
+        assert_eq!(second.media, "D:\\survey\\col\\DQ02\\100MEDIA\\IMG_0001.JPG");
+        assert_eq!((second.name.as_str(), second.folder.as_str()), ("IMG_0001.JPG", "DQ02/100MEDIA"));
+        assert_eq!(r.deployment_source.detected, Some(3));
+        assert_eq!(second.deployment, "DQ02");
+    }
+
+    #[test]
+    fn media_and_sidecar_rows_are_one_file() {
+        let r = records("path,species\n/d/a/x.JPG,Fox\n/d/a/x.JPG.xmp,Hare\n/d/a/y.mov,Fox\n");
+        assert_eq!(r.all.len(), 2);
+        assert_eq!(r.all[0].current.species(), ["Fox", "Hare"]);
+        assert!(r.all[1].video);
+    }
+
+    #[test]
+    fn empty_rating_is_not_zero_but_filters_as_unrated() {
+        let r = records("path,species,rating\n/d/a/x.jpg,Fox,\n/d/a/y.jpg,Fox,0\n/d/a/z.jpg,Fox,3.0\n");
+        let ratings: Vec<Option<i8>> = r.all.iter().map(|x| x.original.rating).collect();
+        assert_eq!(ratings, [None, Some(0), Some(3)]);
+        let unrated = Filters { ratings: vec![0], ..Default::default() };
+        assert_eq!(r.query(&unrated, Order::Time).len(), 2);
+    }
+
+    #[test]
+    fn deployment_column_wins_and_dates_filter() {
+        let r = records(
+            "path,species,deployment,datetime\n\
+             /x/a/1.jpg,Fox,007,2024/05/14 23:00:00\n\
+             /x/b/2.jpg,Fox,008,2024-05-15 10:46:46\n\
+             /x/b/3.jpg,Fox,008,\n",
+        );
+        assert!(r.deployment_source.from_column);
+        assert_eq!(r.all[0].deployment, "007");
+        let may15 = Filters { from: "2024-05-15".into(), to: "2024-05-15".into(), ..Default::default() };
+        assert_eq!(r.query(&may15, Order::Time), [1]);
+    }
+
+    #[test]
+    fn orders() {
+        let r = records(
+            "path,species,datetime\n\
+             /x/DQ10/b.jpg,Fox,2024-01-01 00:00:00\n\
+             /x/DQ2/a.jpg,Fox,2024-01-02 00:00:00\n\
+             /x/DQ2/c.jpg,Fox,2023-12-31 00:00:00\n",
+        );
+        let all = Filters::default();
+        assert_eq!(r.query(&all, Order::Time), [2, 0, 1]);
+        assert_eq!(r.query(&all, Order::Deployment), [2, 1, 0]);
+        assert_eq!(r.query(&all, Order::Name), [1, 0, 2]);
+    }
+
+    #[test]
+    fn missing_species_column_is_refused() {
+        let error = Records::from_table(Table::parse(b"path,rating\na.jpg,5\n").unwrap(), None).err().unwrap();
+        assert!(error.to_string().starts_with("missing-column:"));
+    }
+}

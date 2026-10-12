@@ -1,0 +1,487 @@
+//! Edits to records, and the table they export to.
+//!
+//! The export must mean exactly what the user did when `serval xmp write` reads
+//! it. For each file, xmp write makes each field exactly the table's value
+//! (species and individuals collected over the file's rows), refuses a file
+//! whose rows disagree on rating or datetime, and leaves a field alone when its
+//! cells are empty: it never clears one. So a changed file is written as all of
+//! its rows, never some, and an edit that would need a field cleared is refused.
+
+use std::collections::HashMap;
+
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::records::{Labels, Pair, Records};
+use crate::table::quote;
+
+/// One user action. Files are named by their media path, so a saved list of
+/// edits still applies after the table is read again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Edit {
+    Rating { files: Vec<String>, rating: i8 },
+    AddSpecies { files: Vec<String>, species: String },
+    RemoveSpecies { files: Vec<String>, species: String },
+    RenameSpecies { files: Vec<String>, from: String, to: String },
+    AddIndividual { files: Vec<String>, individual: String, species: Option<String> },
+    RemoveIndividual { files: Vec<String>, individual: String },
+}
+
+impl Edit {
+    fn files(&self) -> &[String] {
+        match self {
+            Edit::Rating { files, .. }
+            | Edit::AddSpecies { files, .. }
+            | Edit::RemoveSpecies { files, .. }
+            | Edit::RenameSpecies { files, .. }
+            | Edit::AddIndividual { files, .. }
+            | Edit::RemoveIndividual { files, .. } => files,
+        }
+    }
+
+    /// The labels after this edit. Errors start with a code the page translates.
+    fn apply(&self, labels: &Labels) -> Result<Labels> {
+        let mut next = labels.clone();
+        let pairs = &mut next.pairs;
+        let value = |text: &str| -> Result<String> {
+            let text = text.trim();
+            if text.is_empty() {
+                bail!("empty-value: a name cannot be empty");
+            }
+            Ok(text.to_string())
+        };
+        match self {
+            Edit::Rating { rating, .. } => {
+                if !(-1..=5).contains(rating) {
+                    bail!("bad-rating: {rating} is not from -1 to 5");
+                }
+                next.rating = Some(*rating);
+            }
+            Edit::AddSpecies { species, .. } => {
+                let species = value(species)?;
+                if !labels.species().contains(&species.as_str()) {
+                    if labels.species().is_empty() {
+                        // Individuals of a file without species attach to the new one.
+                        for pair in pairs.iter_mut() {
+                            pair.species = species.clone();
+                        }
+                    }
+                    if !pairs.iter().any(|pair| pair.species == species) {
+                        pairs.push(Pair { species, individual: String::new() });
+                    }
+                }
+            }
+            Edit::RemoveSpecies { species, .. } => {
+                let names = labels.species();
+                if names.contains(&species.as_str()) {
+                    if names.len() == 1 {
+                        bail!("last-species: xmp write cannot remove a file's last species");
+                    }
+                    let kept: Vec<&str> = labels.individuals();
+                    pairs.retain(|pair| &pair.species != species);
+                    if !kept.is_empty() && next.individuals().is_empty() {
+                        bail!("last-individual: this would remove the file's last individual, which xmp write cannot do");
+                    }
+                }
+            }
+            Edit::RenameSpecies { from, to, .. } => {
+                let to = value(to)?;
+                for pair in pairs.iter_mut() {
+                    if &pair.species == from {
+                        pair.species = to.clone();
+                    }
+                }
+                dedupe(pairs);
+            }
+            Edit::AddIndividual { individual, species, .. } => {
+                let individual = value(individual)?;
+                let names = labels.species();
+                let species = match species {
+                    Some(species) => species.clone(),
+                    None if names.len() <= 1 => names.first().copied().unwrap_or("").to_string(),
+                    None => bail!("which-species: the file has several species; say which one this individual is"),
+                };
+                if !pairs.iter().any(|pair| pair.species == species && pair.individual == individual) {
+                    match pairs.iter_mut().find(|pair| pair.species == species && pair.individual.is_empty()) {
+                        Some(pair) => pair.individual = individual,
+                        None => pairs.push(Pair { species, individual }),
+                    }
+                }
+            }
+            Edit::RemoveIndividual { individual, .. } => {
+                if labels.individuals().contains(&individual.as_str()) {
+                    if labels.individuals().len() == 1 {
+                        bail!("last-individual: xmp write cannot remove a file's last individual");
+                    }
+                    let species: Vec<String> =
+                        labels.species().into_iter().map(str::to_string).collect();
+                    pairs.retain(|pair| &pair.individual != individual);
+                    // A species keeps its row when its last individual goes.
+                    for name in species {
+                        if !pairs.iter().any(|pair| pair.species == name) {
+                            pairs.push(Pair { species: name, individual: String::new() });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(next)
+    }
+}
+
+fn dedupe(pairs: &mut Vec<Pair>) {
+    let mut seen = Vec::new();
+    pairs.retain(|pair| {
+        let new = !seen.contains(pair);
+        if new {
+            seen.push(pair.clone());
+        }
+        new
+    });
+    // A species with an individual needs no individual-less row.
+    let with_individual: Vec<String> = pairs
+        .iter()
+        .filter(|pair| !pair.individual.is_empty())
+        .map(|pair| pair.species.clone())
+        .collect();
+    pairs.retain(|pair| !pair.individual.is_empty() || !with_individual.contains(&pair.species));
+}
+
+/// Which rows an export holds.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "scope", content = "files")]
+pub enum Scope {
+    /// The whole table, changed files rewritten.
+    All,
+    /// Only changed files: every row of each, so xmp write sees each file whole.
+    Changed,
+    /// These records (indices), changed or not, e.g. for `serval extract`.
+    Some(Vec<usize>),
+}
+
+/// The edits applied so far, kept so they can be undone and saved.
+#[derive(Default)]
+pub struct History {
+    edits: Vec<Edit>,
+}
+
+impl History {
+    pub fn edits(&self) -> &[Edit] {
+        &self.edits
+    }
+}
+
+impl Records {
+    fn index_of(&self) -> HashMap<&str, usize> {
+        self.all.iter().enumerate().map(|(i, record)| (record.media.as_str(), i)).collect()
+    }
+
+    /// Apply an edit to all its files, or to none if any refuses it.
+    pub fn apply(&mut self, history: &mut History, edit: Edit) -> Result<()> {
+        self.apply_one(&edit)?;
+        history.edits.push(edit);
+        Ok(())
+    }
+
+    fn apply_one(&mut self, edit: &Edit) -> Result<()> {
+        let index = self.index_of();
+        let mut updates = Vec::with_capacity(edit.files().len());
+        for file in edit.files() {
+            let Some(&i) = index.get(file.as_str()) else {
+                bail!("unknown-file: {file} is not in the table");
+            };
+            let next = edit.apply(&self.all[i].current).map_err(|error| anyhow::anyhow!("{error} ({file})"))?;
+            updates.push((i, next));
+        }
+        for (i, next) in updates {
+            self.all[i].current = next;
+        }
+        Ok(())
+    }
+
+    /// Undo the last edit: the labels are rebuilt from the table plus the rest.
+    pub fn undo(&mut self, history: &mut History) -> bool {
+        if history.edits.pop().is_none() {
+            return false;
+        }
+        self.replay(&history.edits.clone(), history);
+        true
+    }
+
+    /// Start from the table again and apply `edits`; ones that no longer apply
+    /// (the table changed) are dropped. Returns how many were dropped.
+    pub fn replay(&mut self, edits: &[Edit], history: &mut History) -> usize {
+        for record in &mut self.all {
+            record.current = record.original.clone();
+        }
+        history.edits.clear();
+        let mut dropped = 0;
+        for edit in edits {
+            match self.apply_one(edit) {
+                Ok(()) => history.edits.push(edit.clone()),
+                Err(_) => dropped += 1,
+            }
+        }
+        dropped
+    }
+
+    /// The table to export, as text (UTF-8 with BOM).
+    pub fn export(&self, scope: &Scope) -> String {
+        let table = &self.table;
+        let columns = &self.columns;
+        let wanted: Option<Vec<bool>> = match scope {
+            Scope::All => None,
+            Scope::Changed => Some(self.all.iter().map(|record| record.changed()).collect()),
+            Scope::Some(indices) => {
+                let mut keep = vec![false; self.all.len()];
+                for &i in indices {
+                    if let Some(slot) = keep.get_mut(i) {
+                        *slot = true;
+                    }
+                }
+                Some(keep)
+            }
+        };
+        let included = |record: usize| wanted.as_ref().is_none_or(|keep| keep[record]);
+
+        // A field the table has no column for gets one, if an edit needs it.
+        let changed: Vec<usize> =
+            (0..self.all.len()).filter(|&i| included(i) && self.all[i].changed()).collect();
+        let need_individual = columns.individual.is_none()
+            && changed.iter().any(|&i| !self.all[i].current.individuals().is_empty());
+        let need_rating = columns.rating.is_none()
+            && changed.iter().any(|&i| self.all[i].current.rating != self.all[i].original.rating);
+        let mut added: Vec<&str> = Vec::new();
+        if need_individual {
+            added.push("individual");
+        }
+        if need_rating {
+            added.push("rating");
+        }
+        let width = table.header.len();
+        let individual_at = columns.individual.or(need_individual.then_some(width));
+        let rating_at = columns.rating.or(need_rating.then_some(width + need_individual as usize));
+
+        let mut lines = Vec::new();
+        for (row, &r) in self.row_record.iter().enumerate() {
+            if !included(r) {
+                continue;
+            }
+            let record = &self.all[r];
+            if !record.changed() {
+                let mut line = table.rows[row].raw.clone();
+                line.push_str(&",".repeat(added.len()));
+                lines.push(line);
+                continue;
+            }
+            if row != record.rows[0] {
+                continue;
+            }
+            // The file's first row is the template for what belongs to the file.
+            let mut template = table.rows[row].cells.clone();
+            template.resize(width + added.len(), String::new());
+            let first_nonempty = |column: Option<usize>| {
+                record
+                    .rows
+                    .iter()
+                    .map(|&r| table.cell(r, column))
+                    .find(|v| !v.is_empty())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            if let Some(column) = columns.datetime {
+                template[column] = first_nonempty(Some(column));
+            }
+            if let Some(column) = rating_at {
+                template[column] = if record.current.rating != record.original.rating {
+                    record.current.rating.map(|r| r.to_string()).unwrap_or_default()
+                } else {
+                    first_nonempty(columns.rating)
+                };
+            }
+            for pair in &record.current.pairs {
+                let mut cells = template.clone();
+                cells[columns.species] = pair.species.clone();
+                if let Some(column) = individual_at {
+                    cells[column] = pair.individual.clone();
+                }
+                // Count, sex and body part belong to one observation: take them
+                // from the original row with this pair, else leave them empty.
+                let source = record.rows.iter().copied().find(|&r| {
+                    table.cell(r, Some(columns.species)) == pair.species
+                        && table.cell(r, columns.individual) == pair.individual
+                });
+                for &column in &columns.observation {
+                    cells[column] = source.map(|r| table.cell(r, Some(column)).to_string()).unwrap_or_default();
+                }
+                lines.push(cells.iter().map(|cell| quote(cell)).collect::<Vec<_>>().join(","));
+            }
+        }
+        table.write(&added, lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::{Filters, Order};
+    use crate::table::Table;
+
+    const TAGS: &str = "\u{feff}path,filename,species,individual,count,sex,rating,datetime\r\n\
+        /d/DQ01/a.jpg.xmp,a.jpg.xmp,Snow leopard,SL01,1,Male,5,2024-05-15 10:46:46\r\n\
+        /d/DQ01/a.jpg.xmp,a.jpg.xmp,Blue sheep,\"\",12,\"\",5,2024-05-15 10:46:46\r\n\
+        /d/DQ02/b.jpg.xmp,b.jpg.xmp,Snow leopard,\"\",\"\",\"\",\"\",2024-05-16 01:00:00\r\n\
+        /d/DQ02/c.jpg.xmp,c.jpg.xmp,Pika spp.,\"\",\"\",\"\",3,2024-05-17 01:00:00\r\n";
+
+    fn load(text: &str) -> (Records, History) {
+        (Records::from_table(Table::parse(text.as_bytes()).unwrap(), None).unwrap(), History::default())
+    }
+
+    fn file(records: &Records, name: &str) -> String {
+        records.all.iter().find(|r| r.name == name).unwrap().media.clone()
+    }
+
+    fn rows(text: &str) -> Vec<&str> {
+        text.trim_start_matches('\u{feff}').lines().skip(1).collect()
+    }
+
+    #[test]
+    fn untouched_table_exports_byte_for_byte() {
+        let (r, _) = load(TAGS);
+        assert_eq!(r.export(&Scope::All), TAGS);
+        assert_eq!(rows(&r.export(&Scope::Changed)), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn changed_export_has_every_row_of_a_changed_file() {
+        // Rating a two-species file: exporting only one row would let xmp write
+        // drop the other species, so both rows go out.
+        let (mut r, mut h) = load(TAGS);
+        let a = file(&r, "a.jpg");
+        r.apply(&mut h, Edit::Rating { files: vec![a], rating: 4 }).unwrap();
+        assert_eq!(r.changed_count(), 1);
+        let out = r.export(&Scope::Changed);
+        assert_eq!(
+            rows(&out),
+            [
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Snow leopard,SL01,1,Male,4,2024-05-15 10:46:46",
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Blue sheep,,12,,4,2024-05-15 10:46:46",
+            ]
+        );
+        // The whole table: unchanged rows as read, the changed file in place.
+        let all = r.export(&Scope::All);
+        let all_rows = rows(&all);
+        assert_eq!(all_rows.len(), 4);
+        assert!(all_rows[2].starts_with("/d/DQ02/b.jpg.xmp,b.jpg.xmp,Snow leopard,\"\""));
+        assert!(all.starts_with('\u{feff}') && all.contains("\r\n"));
+    }
+
+    #[test]
+    fn species_edits_keep_individuals_and_observations() {
+        let (mut r, mut h) = load(TAGS);
+        let a = file(&r, "a.jpg");
+        r.apply(&mut h, Edit::RenameSpecies { files: vec![a.clone()], from: "Snow leopard".into(), to: "Leopard".into() }).unwrap();
+        r.apply(&mut h, Edit::AddSpecies { files: vec![a.clone()], species: "Red fox".into() }).unwrap();
+        let out = r.export(&Scope::Changed);
+        assert_eq!(
+            rows(&out),
+            [
+                // A renamed pair has no original row, so count and sex are empty.
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Leopard,SL01,,,5,2024-05-15 10:46:46",
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Blue sheep,,12,,5,2024-05-15 10:46:46",
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Red fox,,,,5,2024-05-15 10:46:46",
+            ]
+        );
+    }
+
+    #[test]
+    fn individuals_attach_to_the_only_species_or_must_say_which() {
+        let (mut r, mut h) = load(TAGS);
+        let (a, b) = (file(&r, "a.jpg"), file(&r, "b.jpg"));
+        r.apply(&mut h, Edit::AddIndividual { files: vec![b.clone()], individual: "SL02".into(), species: None }).unwrap();
+        let error = r
+            .apply(&mut h, Edit::AddIndividual { files: vec![a.clone()], individual: "X".into(), species: None })
+            .unwrap_err();
+        assert!(error.to_string().starts_with("which-species:"));
+        r.apply(&mut h, Edit::AddIndividual { files: vec![a], individual: "SL03".into(), species: Some("Snow leopard".into()) }).unwrap();
+        let out = r.export(&Scope::Changed);
+        assert_eq!(
+            rows(&out),
+            [
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Snow leopard,SL01,1,Male,5,2024-05-15 10:46:46",
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Blue sheep,,12,,5,2024-05-15 10:46:46",
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Snow leopard,SL03,,,5,2024-05-15 10:46:46",
+                // b's empty rating cell stays empty: xmp write leaves it alone.
+                "/d/DQ02/b.jpg.xmp,b.jpg.xmp,Snow leopard,SL02,,,,2024-05-16 01:00:00",
+            ]
+        );
+    }
+
+    #[test]
+    fn edits_xmp_write_cannot_express_are_refused_whole() {
+        let (mut r, mut h) = load(TAGS);
+        let (a, b) = (file(&r, "a.jpg"), file(&r, "b.jpg"));
+        let error = r.apply(&mut h, Edit::RemoveSpecies { files: vec![b.clone()], species: "Snow leopard".into() }).unwrap_err();
+        assert!(error.to_string().starts_with("last-species:"));
+        // b takes an individual, a (two species) cannot say which: neither changes.
+        let error = r
+            .apply(&mut h, Edit::AddIndividual { files: vec![b, a.clone()], individual: "X".into(), species: None })
+            .unwrap_err();
+        assert!(error.to_string().starts_with("which-species:"));
+        assert_eq!(r.changed_count(), 0);
+        // Removing a's snow leopard would take its only individual with it.
+        let error = r.apply(&mut h, Edit::RemoveSpecies { files: vec![a.clone()], species: "Snow leopard".into() }).unwrap_err();
+        assert!(error.to_string().starts_with("last-individual:"));
+        let error = r.apply(&mut h, Edit::RemoveIndividual { files: vec![a.clone()], individual: "SL01".into() }).unwrap_err();
+        assert!(error.to_string().starts_with("last-individual:"));
+        r.apply(&mut h, Edit::RemoveSpecies { files: vec![a], species: "Blue sheep".into() }).unwrap();
+        assert!(r.export(&Scope::Changed).lines().skip(1).all(|row| !row.contains("Blue sheep")));
+        assert!(h.edits().len() == 1);
+    }
+
+    #[test]
+    fn undo_and_replay() {
+        let (mut r, mut h) = load(TAGS);
+        let c = file(&r, "c.jpg");
+        r.apply(&mut h, Edit::Rating { files: vec![c.clone()], rating: 5 }).unwrap();
+        r.apply(&mut h, Edit::AddSpecies { files: vec![c.clone()], species: "Hare".into() }).unwrap();
+        assert!(r.undo(&mut h));
+        assert_eq!(r.all.iter().find(|x| x.media == c).unwrap().current.species(), ["Pika spp."]);
+        assert_eq!(r.changed_count(), 1);
+        // Setting the rating back to what the table says leaves nothing changed.
+        r.apply(&mut h, Edit::Rating { files: vec![c.clone()], rating: 3 }).unwrap();
+        assert_eq!(r.changed_count(), 0);
+
+        // A saved list of edits applies to a fresh read of the same table, and
+        // edits for files no longer there are dropped.
+        let saved = vec![
+            Edit::Rating { files: vec![c], rating: 1 },
+            Edit::Rating { files: vec!["/gone.jpg".into()], rating: 1 },
+        ];
+        let (mut again, mut h2) = load(TAGS);
+        assert_eq!(again.replay(&saved, &mut h2), 1);
+        assert_eq!(again.changed_count(), 1);
+        let json = serde_json::to_string(h2.edits()).unwrap();
+        assert!(json.contains("\"op\":\"rating\""), "{json}");
+    }
+
+    #[test]
+    fn missing_columns_are_added_when_an_edit_needs_them() {
+        let text = "path,species\n/d/a/x.jpg,Fox\n/d/a/y.jpg,Hare\n";
+        let (mut r, mut h) = load(text);
+        let x = file(&r, "x.jpg");
+        r.apply(&mut h, Edit::Rating { files: vec![x.clone()], rating: 4 }).unwrap();
+        r.apply(&mut h, Edit::AddIndividual { files: vec![x], individual: "F1".into(), species: None }).unwrap();
+        let out = r.export(&Scope::All);
+        assert_eq!(out, "\u{feff}path,species,individual,rating\n/d/a/x.jpg,Fox,F1,4\n/d/a/y.jpg,Hare,,\n");
+    }
+
+    #[test]
+    fn some_scope_exports_chosen_files() {
+        let (r, _) = load(TAGS);
+        let kept = r.query(&Filters { species: vec!["Snow leopard".into()], ..Default::default() }, Order::Time);
+        let out = r.export(&Scope::Some(kept));
+        assert_eq!(rows(&out).len(), 3); // a's two rows and b's one
+    }
+}

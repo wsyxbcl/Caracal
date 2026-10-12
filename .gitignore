@@ -6,3 +6,5 @@
 /dist/
 /data/*.csv
 /web/*.csv
+/review/target/
+/web/pkg-review/

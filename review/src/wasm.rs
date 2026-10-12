@@ -1,0 +1,151 @@
+//! The review model for the page. Data crosses as JSON strings and index
+//! arrays; the table itself never leaves WebAssembly.
+
+use serde::Serialize;
+use wasm_bindgen::prelude::*;
+
+use crate::edit::{Edit, History, Scope};
+use crate::records::{Filters, Order, Records};
+use crate::table::Table;
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+}
+
+#[wasm_bindgen]
+pub struct ReviewSession {
+    records: Records,
+    history: History,
+}
+
+#[derive(Serialize)]
+struct RecordView<'a> {
+    index: usize,
+    media: &'a str,
+    name: &'a str,
+    folder: &'a str,
+    deployment: &'a str,
+    datetime: &'a str,
+    video: bool,
+    species: Vec<&'a str>,
+    individuals: Vec<&'a str>,
+    pairs: &'a [crate::records::Pair],
+    rating: Option<i8>,
+    changed: bool,
+}
+
+#[wasm_bindgen]
+impl ReviewSession {
+    /// Read a table. `level` forces the deployment's path level (1-based);
+    /// pass undefined to detect it.
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: &[u8], level: Option<i32>) -> Result<ReviewSession, JsValue> {
+        let table = Table::parse(bytes).map_err(to_js)?;
+        let records = Records::from_table(table, level).map_err(to_js)?;
+        Ok(ReviewSession { records, history: History::default() })
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.records.all.len()
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.records.table.rows.len()
+    }
+
+    pub fn deployment_source_json(&self) -> String {
+        json(&self.records.deployment_source)
+    }
+
+    /// The files the filters keep, in `order` ("time", "deployment", "name").
+    pub fn query(&self, filters_json: &str, order: &str) -> Result<Vec<u32>, JsValue> {
+        let filters: Filters = serde_json::from_str(filters_json).map_err(to_js)?;
+        let order: Order = serde_json::from_value(serde_json::Value::String(order.into())).map_err(to_js)?;
+        Ok(self.records.query(&filters, order).into_iter().map(|i| i as u32).collect())
+    }
+
+    /// For each index, 1 if the filters still keep it: lets the page dim a file
+    /// that an edit moved out of the filter without moving the grid.
+    pub fn keeps(&self, indices: &[u32], filters_json: &str) -> Result<Vec<u8>, JsValue> {
+        let filters: Filters = serde_json::from_str(filters_json).map_err(to_js)?;
+        Ok(indices.iter().map(|&i| self.records.keeps(i as usize, &filters) as u8).collect())
+    }
+
+    pub fn counts_json(&self, filters_json: &str) -> Result<String, JsValue> {
+        let filters: Filters = serde_json::from_str(filters_json).map_err(to_js)?;
+        Ok(json(&self.records.counts(&filters)))
+    }
+
+    pub fn records_json(&self, indices: &[u32]) -> String {
+        let views: Vec<RecordView> = indices
+            .iter()
+            .filter_map(|&i| self.records.all.get(i as usize).map(|r| (i as usize, r)))
+            .map(|(index, r)| RecordView {
+                index,
+                media: &r.media,
+                name: &r.name,
+                folder: &r.folder,
+                deployment: &r.deployment,
+                datetime: &r.datetime,
+                video: r.video,
+                species: r.current.species(),
+                individuals: r.current.individuals(),
+                pairs: &r.current.pairs,
+                rating: r.current.rating,
+                changed: r.changed(),
+            })
+            .collect();
+        json(&views)
+    }
+
+    /// Values seen in the table, most used first: "species" or "individual".
+    pub fn values_json(&self, field: &str) -> String {
+        json(&self.records.values(field == "individual"))
+    }
+
+    /// Apply an edit (see `Edit` for the JSON shape). On error nothing changed;
+    /// the message starts with a code such as `last-species:`.
+    pub fn apply(&mut self, edit_json: &str) -> Result<(), JsValue> {
+        let edit: Edit = serde_json::from_str(edit_json).map_err(to_js)?;
+        self.records.apply(&mut self.history, edit).map_err(to_js)
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.records.undo(&mut self.history)
+    }
+
+    pub fn edit_count(&self) -> usize {
+        self.history.edits().len()
+    }
+
+    pub fn changed_count(&self) -> usize {
+        self.records.changed_count()
+    }
+
+    /// The edits so far, to save and restore with `replay_json`.
+    pub fn edits_json(&self) -> String {
+        json(self.history.edits())
+    }
+
+    /// Reapply saved edits on this table; returns how many no longer applied.
+    pub fn replay_json(&mut self, edits_json: &str) -> Result<usize, JsValue> {
+        let edits: Vec<Edit> = serde_json::from_str(edits_json).map_err(to_js)?;
+        Ok(self.records.replay(&edits, &mut self.history))
+    }
+
+    /// The table to save: `{"scope":"all"}`, `{"scope":"changed"}` or
+    /// `{"scope":"some","files":[indices]}`. UTF-8 with BOM.
+    pub fn export(&self, scope_json: &str) -> Result<Vec<u8>, JsValue> {
+        let scope: Scope = serde_json::from_str(scope_json).map_err(to_js)?;
+        Ok(self.records.export(&scope).into_bytes())
+    }
+}
+
+fn json<T: Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value).expect("serializable")
+}
+
+fn to_js(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
