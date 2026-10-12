@@ -629,20 +629,20 @@ function linkUpload(files, label) {
     const matches = session.match_picked(JSON.stringify(picked));
     const byPath = new Map();
     const missing = [];
-    let ambiguous = 0;
+    const ambiguous = new Set();
     matches.forEach((m, i) => {
         if (m >= 0) byPath.set(paths[i], files[m]);
-        else if (m === -2) ambiguous++;
+        else if (m === -2) ambiguous.add(paths[i]);
         else missing.push(paths[i]);
     });
-    media.linkFiles(byPath, label);
+    media.linkFiles(byPath, label, ambiguous);
     mediaReport = {
         kind: "linked",
         name: label,
         total: paths.length,
         found: byPath.size,
         missing,
-        ambiguous,
+        ambiguous: ambiguous.size,
         shaky: null,
         tied: null,
     };
@@ -760,7 +760,7 @@ function thumbHtml(record) {
         return `<img src="${hit.url}" alt="${name}" decoding="async">${badge}`;
     }
     if (hit?.error === "video") return `<span class="rv-thumb-note"><b>${escHtml(t("review", "video"))}</b>${name}</span>`;
-    if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", "thumb_missing"))}</b>${name}</span>`;
+    if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", hit.error === "ambiguous" ? "thumb_ambiguous" : "thumb_missing"))}</b>${name}</span>`;
     return `<span class="rv-thumb-note is-pending">${name}</span>`;
 }
 
@@ -990,7 +990,10 @@ async function showViewerMedia() {
     try {
         url = await viewerUrl(record.media);
     } catch (error) {
-        if (token === viewerToken) note(t("review", "media_error", { error: error.message }), record.media);
+        if (token !== viewerToken) return;
+        if (error.message === "ambiguous") note(t("review", "media_ambiguous_file"), record.media);
+        else if (error.message === "missing") note(t("review", "media_missing_file"), record.media);
+        else note(t("review", "media_error", { error: error.message }), record.media);
         return;
     }
     if (token !== viewerToken) return;

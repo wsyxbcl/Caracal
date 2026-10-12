@@ -87,12 +87,16 @@ export async function linkFolder(rootHandle, samplePaths, onProgress) {
     return aligned;
 }
 
-/// Use a folder upload: `files` maps each table media path to its File.
-export function linkFiles(files, label) {
+/// Use a folder upload: `files` maps each table media path to its File, and
+/// `ambiguous` holds the paths several uploaded files could be.
+export function linkFiles(files, label, ambiguous = new Set()) {
     forget();
     startWorkers();
-    source = { kind: "upload", label, files };
+    source = { kind: "upload", label, files, ambiguous };
 }
+
+// Why an upload has no file for `path`.
+const absence = (path) => (source.ambiguous.has(path) ? "ambiguous" : "missing");
 
 /// Which of `paths` the folder has, read a directory at a time.
 export async function check(paths) {
@@ -112,7 +116,7 @@ export async function fileOf(path) {
     if (!source) throw new Error("no media folder is linked");
     if (source.kind === "upload") {
         const file = source.files.get(path);
-        if (!file) throw new Error("not found");
+        if (!file) throw new Error(absence(path));
         return file;
     }
     return (await ask(anyWorker(), { kind: "file", path })).file;
@@ -161,6 +165,13 @@ function pump() {
         const key = queue.shift();
         const entry = waiting.get(key);
         if (!entry || entry.started) continue;
+        // An upload without this file: nothing for a worker to try.
+        if (source.kind === "upload" && !source.files.has(entry.path)) {
+            store(generation, key, { error: absence(entry.path) });
+            waiting.delete(key);
+            for (const listener of entry.listeners) listener(entry.path);
+            continue;
+        }
         entry.started = true;
         active++;
         const asked = generation;
