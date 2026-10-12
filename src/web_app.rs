@@ -5,10 +5,23 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
-const INDEX_HTML: &[u8] = include_bytes!("../web/index.html");
-const TRAP_INFO_EXPORT_JS: &[u8] = include_bytes!("../web/trap_info_export.js");
-const PKG_WASM: &[u8] = include_bytes!("../web/pkg/serval_charton_web_bg.wasm");
-const PKG_JS: &[u8] = include_bytes!("../web/pkg/serval_charton_web.js");
+const JS: &str = "text/javascript; charset=utf-8";
+
+/// The browser bundle, embedded at compile time. These are the only paths the
+/// server answers; `routes_cover_every_referenced_file` keeps the list in step
+/// with what the page loads.
+const ASSETS: &[(&str, &str, &[u8])] = &[
+    ("/index.html", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
+    ("/trap_info_export.js", JS, include_bytes!("../web/trap_info_export.js")),
+    ("/vendor/leaflet.css", "text/css; charset=utf-8", include_bytes!("../web/vendor/leaflet.css")),
+    ("/vendor/leaflet.js", JS, include_bytes!("../web/vendor/leaflet.js")),
+    ("/pkg/serval_charton_web.js", JS, include_bytes!("../web/pkg/serval_charton_web.js")),
+    (
+        "/pkg/serval_charton_web_bg.wasm",
+        "application/wasm",
+        include_bytes!("../web/pkg/serval_charton_web_bg.wasm"),
+    ),
+];
 
 pub fn serve(bind: SocketAddr, open_browser: bool) -> Result<()> {
     let listener = TcpListener::bind(bind)
@@ -101,16 +114,14 @@ fn handle_connection(mut stream: TcpStream) -> Result<()> {
     write_response(&mut stream, method == "HEAD", response)
 }
 
-fn route(path: &str) -> Response<'_> {
-    match path {
-        "/" | "/index.html" => Response::ok("text/html; charset=utf-8", INDEX_HTML),
-        "/trap_info_export.js" => {
-            Response::ok("text/javascript; charset=utf-8", TRAP_INFO_EXPORT_JS)
-        }
-        "/pkg/serval_charton_web_bg.wasm" => Response::ok("application/wasm", PKG_WASM),
-        "/pkg/serval_charton_web.js" => Response::ok("text/javascript; charset=utf-8", PKG_JS),
-        _ => Response::not_found(),
-    }
+fn route(path: &str) -> Response<'static> {
+    let path = if path == "/" { "/index.html" } else { path };
+    ASSETS
+        .iter()
+        .find(|(asset, _, _)| *asset == path)
+        .map_or_else(Response::not_found, |(_, content_type, body)| {
+            Response::ok(content_type, body)
+        })
 }
 
 fn write_response(stream: &mut TcpStream, head_only: bool, response: Response<'_>) -> Result<()> {
@@ -201,5 +212,71 @@ impl<'a> Response<'a> {
             content_type: "text/plain; charset=utf-8",
             body: Cow::Borrowed(b"405 method not allowed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every file the page loads must be embedded, or the offline build breaks
+    /// while the hosted one works. Scans `src`/`href` in index.html and the
+    /// relative imports of each module, resolved against the importing file.
+    #[test]
+    fn routes_cover_every_referenced_file() {
+        let mut pending = vec!["/index.html".to_string()];
+        let mut seen = Vec::new();
+        while let Some(path) = pending.pop() {
+            if seen.contains(&path) {
+                continue;
+            }
+            let response = route(&path);
+            assert_eq!(response.status_code, 200, "{path} is not served");
+            let dir = &path[..path.rfind('/').unwrap() + 1];
+            let text = String::from_utf8_lossy(&response.body).into_owned();
+            if path.ends_with(".html") || path.ends_with(".js") && !path.starts_with("/vendor/") {
+                for reference in relative_references(&text) {
+                    pending.push(resolve(dir, &reference));
+                }
+            }
+            seen.push(path);
+        }
+        // The wasm is fetched by the generated glue, not imported.
+        assert_eq!(route("/pkg/serval_charton_web_bg.wasm").status_code, 200);
+        assert!(seen.contains(&"/vendor/leaflet.js".to_string()));
+    }
+
+    #[test]
+    fn unknown_paths_are_not_found() {
+        assert_eq!(route("/").status_code, 200);
+        assert_eq!(route("/../Cargo.toml").status_code, 404);
+    }
+
+    fn relative_references(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for marker in ["src=\"", "href=\"", "from \""] {
+            for (index, _) in text.match_indices(marker) {
+                let rest = &text[index + marker.len()..];
+                let value = &rest[..rest.find('"').unwrap_or(0)];
+                if value.starts_with("./") || value.starts_with("../") {
+                    found.push(value.to_string());
+                }
+            }
+        }
+        found
+    }
+
+    fn resolve(dir: &str, reference: &str) -> String {
+        let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+        for part in reference.split('/') {
+            match part {
+                "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        format!("/{}", parts.join("/"))
     }
 }
