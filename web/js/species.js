@@ -1,0 +1,910 @@
+// Species analysis (maze-stats): the species table and bar chart, taxonomy
+// filters, activity by hour, the RAI map, and the Time/Species mode switch.
+
+import { mountSvg } from "./chart-frame.js";
+import { showError } from "./errors.js";
+import { t } from "./i18n.js";
+import { state } from "./state.js";
+import {
+    chartTheme,
+    populateControls,
+    renderAll,
+    showTimePlaceholders,
+    timeScopeSection,
+} from "./time.js";
+import { csvCell, escAttr, escHtml } from "./util.js";
+
+export const navLinks = {
+    upload: document.getElementById("nav-upload"),
+    controls: document.getElementById("nav-controls"),
+    overview: document.getElementById("nav-overview"),
+    detail: document.getElementById("nav-detail"),
+    inventory: document.getElementById("nav-inventory"),
+    species: document.getElementById("nav-species"),
+    activity: document.getElementById("nav-activity"),
+    map: document.getElementById("nav-map"),
+};
+
+// Static text for the species-analysis panel (kept in one place so both
+// languages stay in sync).
+export function applySpeciesText() {
+    const set = (id, txt) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = txt;
+    };
+    set("mode-time", t("species", "mode_time"));
+    set("mode-species", t("species", "mode_species"));
+    const speciesTab = document.getElementById("mode-species");
+    if (speciesTab)
+        speciesTab.title = t("species", "mode_species_hint");
+    set("species-section-title", t("species", "title"));
+    set("species-section-copy", t("species", "copy"));
+    const secCopy = document.getElementById("species-section-copy");
+    if (secCopy) secCopy.hidden = !secCopy.textContent.trim();
+    set("species-project-label", t("species", "project"));
+    set("species-metric-label", t("species", "metric"));
+    const metricSel = document.getElementById("species-metric");
+    if (metricSel && metricSel.options.length >= 2) {
+        metricSel.options[0].textContent = t(
+            "species",
+            "metric_detections",
+        );
+        metricSel.options[1].textContent = t(
+            "species",
+            "metric_captures",
+        );
+    }
+    set("species-collections-label", t("species", "collections"));
+    set("species-deployments-label", t("species", "deployments"));
+    document
+        .querySelectorAll("[data-taxon-label]")
+        .forEach((el) => {
+            el.textContent = t(
+                "species",
+                "taxon_" + el.dataset.taxonLabel,
+            );
+        });
+    set("species-hide-label", t("species", "hide_nonanimals"));
+    const search = document.getElementById("species-table-search");
+    if (search)
+        search.placeholder = t("species", "filter_placeholder");
+    set("species-table-export", t("species", "export_csv"));
+    set("species-placeholder", t("species", "placeholder"));
+    set("species-activity-title", t("species", "activity_title"));
+    set("species-activity-copy", t("species", "activity_copy"));
+    set("species-map-title", t("species", "map_title"));
+    const mapCopy = document.getElementById("species-map-copy");
+    if (mapCopy) {
+        // Rebuild from spans so the <code>-styled column names survive; the
+        // prefix/suffix are trusted i18n strings (no markup).
+        mapCopy.textContent = "";
+        mapCopy.append(t("species", "map_copy_prefix"));
+        ["latitude", "longitude", "camera_days"].forEach(
+            (name, i) => {
+                if (i) mapCopy.append(", ");
+                const code = document.createElement("span");
+                code.className = "mono";
+                code.textContent = name;
+                mapCopy.append(code);
+            },
+        );
+        mapCopy.append(t("species", "map_copy_suffix"));
+    }
+}
+
+export const spEl = {
+    switch: document.getElementById("mode-switch"),
+    timeTab: document.getElementById("mode-time"),
+    speciesTab: document.getElementById("mode-species"),
+    section: document.getElementById("section-species"),
+    project: document.getElementById("species-project"),
+    metric: document.getElementById("species-metric"),
+    collections: document.getElementById("species-collections"),
+    deployments: document.getElementById("species-deployments"),
+    collectionHint: document.getElementById(
+        "species-collection-hint",
+    ),
+    deploymentHint: document.getElementById(
+        "species-deployment-hint",
+    ),
+    taxon: document.getElementById("species-taxon"),
+    hideNonAnimals: document.getElementById(
+        "species-hide-nonanimals",
+    ),
+    statLine: document.getElementById("species-stat-line"),
+    frame: document.getElementById("species-frame"),
+    tableWrap: document.getElementById("species-table-wrap"),
+    tableSearch: document.getElementById("species-table-search"),
+    tableExport: document.getElementById("species-table-export"),
+};
+const TIME_SECTIONS = [
+    "time-scope",
+    "controls-panel",
+    "section-overview",
+    "section-detail",
+    "section-hours",
+    "section-inventory",
+];
+const TAXON_LEVELS = [
+    "class",
+    "order",
+    "family",
+    "genus",
+    "species",
+];
+const speciesState = {
+    project: null,
+    collections: new Set(),
+    deployments: new Set(),
+    taxon: {
+        class: new Set(),
+        order: new Set(),
+        family: new Set(),
+        genus: new Set(),
+        species: new Set(),
+    },
+    hideNonAnimals: true,
+    metric: "detections",
+    rows: [],
+    sort: { key: "detections", dir: "desc" },
+    wired: false,
+};
+const msWidgets = {};
+
+function restoreFullExplorer() {
+    if (state.fullExplorer && state.explorer !== state.fullExplorer) {
+        state.explorer = state.fullExplorer;
+        state.metadata = state.fullMetadata;
+    }
+}
+
+function setMode(mode) {
+    const species = mode === "species";
+    spEl.timeTab.classList.toggle("is-active", !species);
+    spEl.speciesTab.classList.toggle("is-active", species);
+    // Leaving a per-species view: go back to the full dataset.
+    restoreFullExplorer();
+    selectedSpecies = null;
+    TIME_SECTIONS.forEach((id) =>
+        document
+            .getElementById(id)
+            .classList.toggle("hidden", species),
+    );
+    spEl.section.classList.toggle("hidden", !species);
+    syncHeaderNav(species);
+    if (species) {
+        renderSpecies();
+    } else {
+        enterTimeMode();
+    }
+}
+
+export const inSpeciesMode = () =>
+    !document
+        .getElementById("section-species")
+        .classList.contains("hidden");
+// True unless we're in a big lazy dataset with no scope picked yet
+// (in which case there are no time charts to render — just a prompt).
+export const timeChartsRenderable = () => !state.timeLazy || !!state.timeExplorer;
+
+// Entering time mode: eager render for small datasets, or the chosen
+// scope's charts (falling back to a prompt) for big lazy ones.
+async function enterTimeMode() {
+    if (!state.timeLazy) {
+        timeScopeSection.classList.add("hidden");
+        populateControls();
+        await renderAll();
+        return;
+    }
+    timeScopeSection.classList.remove("hidden");
+    if (state.timeExplorer) {
+        state.explorer = state.timeExplorer;
+        state.metadata = JSON.parse(state.timeExplorer.metadata_json());
+        populateControls();
+        await renderAll();
+    } else {
+        showTimePlaceholders();
+    }
+}
+
+// The section nav points at time-analysis sections; swap it to the
+// species sections in species mode. The species sections stay visible
+// (with a prompt until a species is picked), so these links are always
+// available for navigation — Map only when the CSV has coordinates.
+function syncHeaderNav(species) {
+    const mapAvailable =
+        state.explorer &&
+        typeof state.explorer.map_available === "function" &&
+        state.explorer.map_available();
+    navLinks.controls.hidden = species;
+    navLinks.overview.hidden = species;
+    navLinks.detail.hidden = species;
+    navLinks.inventory.hidden = species;
+    navLinks.species.hidden = !species;
+    navLinks.activity.hidden = !species;
+    navLinks.map.hidden = !species || !mapAvailable;
+}
+
+export function initSpeciesMode() {
+    selectedSpecies = null;
+    const available = state.explorer.species_available();
+    spEl.switch.classList.remove("hidden");
+    spEl.speciesTab.disabled = !available;
+    if (!available) {
+        setMode("time");
+        return;
+    }
+    const projects = JSON.parse(state.explorer.projects_json());
+    spEl.project.innerHTML = projects
+        .map(
+            (p) =>
+                `<option value="${escAttr(p)}">${p === "__all__" ? "(all data)" : escHtml(p)}</option>`,
+        )
+        .join("");
+    speciesState.project = projects[0];
+    loadProjectFilters();
+    if (!speciesState.wired) {
+        wireSpeciesControls();
+        speciesState.wired = true;
+    }
+}
+
+function loadProjectFilters() {
+    const summary = JSON.parse(
+        state.explorer.project_summary_json(speciesState.project),
+    );
+    speciesState.collections = new Set(); // none selected = show all
+    speciesState.deployments = new Set();
+    const onScopeChange = () => {
+        refreshTaxonLevels(TAXON_LEVELS);
+        renderSpecies();
+    };
+    renderChips(
+        spEl.collections,
+        summary.collections,
+        speciesState.collections,
+        spEl.collectionHint,
+        onScopeChange,
+    );
+    renderChips(
+        spEl.deployments,
+        summary.deployments,
+        speciesState.deployments,
+        spEl.deploymentHint,
+        onScopeChange,
+    );
+    const capOpt = spEl.metric.querySelector(
+        'option[value="captures"]',
+    );
+    capOpt.disabled = !summary.has_event_id;
+    if (
+        !summary.has_event_id &&
+        speciesState.metric === "captures"
+    ) {
+        speciesState.metric = "detections";
+        spEl.metric.value = "detections";
+    }
+    loadTaxonFilter();
+}
+
+function taxonFiltersJson() {
+    const obj = {};
+    for (const lvl of TAXON_LEVELS) {
+        const s = speciesState.taxon[lvl];
+        if (s.size) obj[lvl] = [...s];
+    }
+    return JSON.stringify(obj);
+}
+
+// Build the four dropdown widgets once (idempotent).
+function ensureTaxonWidgets() {
+    if (Object.keys(msWidgets).length) return;
+    spEl.taxon.querySelectorAll(".ms").forEach((root) => {
+        const level = root.dataset.level;
+        root.innerHTML = `<button type="button" class="ms-btn">${escHtml(t("species", "ms_all"))}</button><div class="ms-panel hidden"></div>`;
+        const btn = root.querySelector(".ms-btn"),
+            panel = root.querySelector(".ms-panel");
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const willOpen = panel.classList.contains("hidden");
+            closeAllTaxonPanels();
+            if (willOpen) panel.classList.remove("hidden");
+        });
+        panel.addEventListener("click", (e) => e.stopPropagation());
+        msWidgets[level] = { btn, panel };
+    });
+    document.addEventListener("click", closeAllTaxonPanels);
+}
+
+function closeAllTaxonPanels() {
+    for (const lvl of TAXON_LEVELS)
+        msWidgets[lvl] &&
+            msWidgets[lvl].panel.classList.add("hidden");
+}
+
+// Repopulate the checkbox list of one level's dropdown from its available
+// values, pruning selections that are no longer valid.
+function populateMs(level, values) {
+    const { btn, panel } = msWidgets[level];
+    const selected = speciesState.taxon[level];
+    for (const v of [...selected])
+        if (!values.includes(v)) selected.delete(v);
+    const rows = values
+        .map((v) => {
+            const on = selected.has(v) ? "checked" : "";
+            return `<label class="ms-opt"><input type="checkbox" value="${escAttr(v)}" ${on}/> ${escHtml(v)}</label>`;
+        })
+        .join("");
+    panel.innerHTML =
+        `<div class="ms-actions"><span>${values.length}</span><button type="button" data-clear>${escHtml(t("species", "ms_clear"))}</button></div>` +
+        (values.length ? rows : `<div class="ms-empty">—</div>`);
+    panel
+        .querySelector("[data-clear]")
+        .addEventListener("click", () => {
+            selected.clear();
+            onTaxonChange(level);
+        });
+    panel
+        .querySelectorAll('input[type="checkbox"]')
+        .forEach((cb) => {
+            cb.addEventListener("change", () => {
+                if (cb.checked) selected.add(cb.value);
+                else selected.delete(cb.value);
+                onTaxonChange(level);
+            });
+        });
+    btn.textContent = selected.size
+        ? t("species", "ms_selected", { n: selected.size })
+        : t("species", "ms_all");
+    btn.classList.toggle("is-active", selected.size > 0);
+}
+
+// Fetch + repopulate the given levels (cascading), scoped by current filters.
+function refreshTaxonLevels(levels) {
+    const collections = JSON.stringify([
+        ...speciesState.collections,
+    ]);
+    const deployments = JSON.stringify([
+        ...speciesState.deployments,
+    ]);
+    for (const level of levels) {
+        const values = JSON.parse(
+            state.explorer.taxonomy_values_json(
+                level,
+                speciesState.project,
+                collections,
+                deployments,
+                taxonFiltersJson(),
+                speciesState.hideNonAnimals,
+            ),
+        );
+        populateMs(level, values);
+    }
+}
+
+function loadTaxonFilter() {
+    const hasTaxonomy = state.explorer.has_taxonomy();
+    spEl.taxon.classList.toggle("hidden", !hasTaxonomy);
+    if (!hasTaxonomy) return;
+    ensureTaxonWidgets();
+    for (const lvl of TAXON_LEVELS)
+        speciesState.taxon[lvl] = new Set();
+    refreshTaxonLevels(TAXON_LEVELS);
+}
+
+// A change at one level narrows the levels below it (hierarchy), then redraws.
+function onTaxonChange(changedLevel) {
+    const idx = TAXON_LEVELS.indexOf(changedLevel);
+    const below = TAXON_LEVELS.slice(idx + 1);
+    // update the changed level's button label + refresh dependent levels
+    const sel = speciesState.taxon[changedLevel];
+    msWidgets[changedLevel].btn.textContent = sel.size
+        ? t("species", "ms_selected", { n: sel.size })
+        : t("species", "ms_all");
+    msWidgets[changedLevel].btn.classList.toggle(
+        "is-active",
+        sel.size > 0,
+    );
+    if (below.length) refreshTaxonLevels(below);
+    renderSpecies();
+}
+
+function renderChips(
+    container,
+    values,
+    selectedSet,
+    hintEl,
+    onChange,
+) {
+    const changed = onChange || renderSpecies;
+    container.innerHTML = "";
+    values.forEach((v) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip";
+        chip.textContent = v;
+        chip.addEventListener("click", () => {
+            if (selectedSet.has(v)) {
+                selectedSet.delete(v);
+                chip.classList.remove("is-on");
+            } else {
+                selectedSet.add(v);
+                chip.classList.add("is-on");
+            }
+            hintEl.textContent = selectedSet.size
+                ? `(${selectedSet.size} of ${values.length})`
+                : `(all ${values.length})`;
+            changed();
+        });
+        container.appendChild(chip);
+    });
+    hintEl.textContent = `(all ${values.length})`;
+}
+
+function wireSpeciesControls() {
+    spEl.timeTab.addEventListener("click", () => setMode("time"));
+    spEl.speciesTab.addEventListener("click", () => {
+        if (!spEl.speciesTab.disabled) setMode("species");
+    });
+    spEl.project.addEventListener("change", () => {
+        speciesState.project = spEl.project.value;
+        loadProjectFilters();
+        renderSpecies();
+    });
+    spEl.metric.addEventListener("change", () => {
+        speciesState.metric = spEl.metric.value;
+        speciesState.sort = {
+            key: speciesState.metric,
+            dir: "desc",
+        };
+        renderSpecies();
+    });
+    spEl.tableSearch.addEventListener("input", renderSpeciesTable);
+    spEl.tableExport.addEventListener("click", exportSpeciesCsv);
+    spEl.hideNonAnimals.addEventListener("change", () => {
+        speciesState.hideNonAnimals = spEl.hideNonAnimals.checked;
+        refreshTaxonLevels(TAXON_LEVELS);
+        renderSpecies();
+    });
+}
+
+export function renderSpecies() {
+    if (spEl.section.classList.contains("hidden") || !state.explorer)
+        return;
+    const project = speciesState.project;
+    const collections = JSON.stringify([
+        ...speciesState.collections,
+    ]);
+    const deployments = JSON.stringify([
+        ...speciesState.deployments,
+    ]);
+    const metric = speciesState.metric;
+    const taxonFilters = taxonFiltersJson();
+    const hideNonAnimals = speciesState.hideNonAnimals;
+    const summary = JSON.parse(
+        state.explorer.project_summary_json(project),
+    );
+    spEl.statLine.textContent =
+        t("species", "stat", {
+            c: summary.collections.length,
+            d: summary.deployments.length,
+        }) +
+        (speciesState.collections.size ||
+        speciesState.deployments.size
+            ? t("species", "stat_sel", {
+                  c: speciesState.collections.size,
+                  d: speciesState.deployments.size,
+              })
+            : "");
+    try {
+        const svg = state.explorer.render_species_bar(
+            project,
+            collections,
+            deployments,
+            metric,
+            taxonFilters,
+            hideNonAnimals,
+            chartTheme(),
+        );
+        mountSvg(spEl.frame, svg, { zoomable: true });
+    } catch (err) {
+        spEl.frame.innerHTML = `<div class="placeholder">${escHtml((err && err.message) || err)}</div>`;
+    }
+    speciesState.rows = JSON.parse(
+        state.explorer.species_stats_json(
+            project,
+            collections,
+            deployments,
+            metric,
+            taxonFilters,
+            hideNonAnimals,
+        ),
+    );
+    speciesState.sort = { key: metric, dir: "desc" };
+    renderSpeciesTable();
+    renderSpeciesActivity(); // keep the per-species insights in sync with filters
+    renderSpeciesMap();
+    syncHeaderNav(true); // Activity/Map links follow their sections' visibility
+}
+
+function renderSpeciesTable() {
+    const q = (spEl.tableSearch.value || "").trim().toLowerCase();
+    const hasCap = speciesState.rows.some(
+        (r) => r.captures != null,
+    );
+    const { key, dir } = speciesState.sort;
+    const strKey = (k) => k === "species" || k === "scientificName";
+    const rows = speciesState.rows
+        .filter(
+            (r) =>
+                !q ||
+                r.species.toLowerCase().includes(q) ||
+                (r.scientificName || "").toLowerCase().includes(q),
+        )
+        .slice()
+        .sort((a, b) => {
+            if (strKey(key))
+                return dir === "asc"
+                    ? String(a[key] || "").localeCompare(
+                          b[key] || "",
+                      )
+                    : String(b[key] || "").localeCompare(
+                          a[key] || "",
+                      );
+            const av = a[key] ?? -1,
+                bv = b[key] ?? -1;
+            return dir === "asc" ? av - bv : bv - av;
+        });
+    const cols = [
+        ["species", t("species", "col_species")],
+        ["scientificName", t("species", "col_scientific")],
+        ["detections", t("species", "col_detections")],
+    ];
+    if (hasCap)
+        cols.push(["captures", t("species", "col_captures")]);
+    const ths = cols
+        .map(
+            ([k, label]) =>
+                `<th data-key="${k}" class="${key === k ? (dir === "asc" ? "sorted-asc" : "sorted-desc") : ""}">${escHtml(label)}</th>`,
+        )
+        .join("");
+    const trs = rows
+        .map(
+            (r) =>
+                `<tr data-species="${escAttr(r.species)}" class="${r.species === selectedSpecies ? "selected" : ""}"><td>${escHtml(r.species)}</td><td class="sci">${escHtml(r.scientificName || "")}</td><td>${r.detections}</td>${hasCap ? `<td>${r.captures ?? ""}</td>` : ""}</tr>`,
+        )
+        .join("");
+    spEl.tableWrap.innerHTML = `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+    spEl.tableWrap
+        .querySelectorAll("tbody tr")
+        .forEach((tr) =>
+            tr.addEventListener("click", () =>
+                selectSpeciesRow(tr.dataset.species),
+            ),
+        );
+    updateOpenTimeButton();
+    spEl.tableWrap.querySelectorAll("th").forEach((th) =>
+        th.addEventListener("click", () => {
+            const k = th.dataset.key;
+            if (speciesState.sort.key === k)
+                speciesState.sort.dir =
+                    speciesState.sort.dir === "asc"
+                        ? "desc"
+                        : "asc";
+            else
+                speciesState.sort = {
+                    key: k,
+                    dir: k === "species" ? "asc" : "desc",
+                };
+            renderSpeciesTable();
+        }),
+    );
+}
+
+function exportSpeciesCsv() {
+    const hasCap = speciesState.rows.some(
+        (r) => r.captures != null,
+    );
+    const header = hasCap
+        ? "species,scientific_name,detections,captures"
+        : "species,scientific_name,detections";
+    const lines = speciesState.rows.map((r) => {
+        const base = `${csvCell(r.species)},${csvCell(r.scientificName || "")},${r.detections}`;
+        return hasCap ? `${base},${r.captures ?? ""}` : base;
+    });
+    const blob = new Blob(
+        ["﻿" + header + "\n" + lines.join("\n")],
+        { type: "text/csv;charset=utf-8" },
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "species_stats.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+// ---- species -> time analysis --------------------------------------
+// Selecting a species swaps `explorer` for a species-scoped one and
+// re-runs the EXISTING time-analysis views (controls, overview, detail,
+// hour, inventory) — no duplicated UI, so deployment select, buckets,
+// dark mode, colours, zoom/pan all just work. "Back" restores the full
+// explorer and returns to the species list.
+let selectedSpecies = null;
+
+document
+    .getElementById("species-open-time")
+    .addEventListener("click", openSpeciesTime);
+
+// Row click just selects (highlights) a species; the user then presses the
+// "Time analysis" button to open its time view (no auto-jump).
+function selectSpeciesRow(name) {
+    selectedSpecies = selectedSpecies === name ? null : name;
+    renderSpeciesTable();
+    renderSpeciesActivity();
+    renderSpeciesMap();
+    syncHeaderNav(true); // Activity/Map links appear with the selection
+}
+
+// In-page per-species insight: overall activity by hour, updated on select.
+function renderSpeciesActivity() {
+    const sec = document.getElementById("species-activity");
+    const titleEl = document.getElementById(
+        "species-activity-title",
+    );
+    const frame = document.getElementById("species-activity-frame");
+    if (spEl.section.classList.contains("hidden") || !state.explorer) {
+        sec.classList.add("hidden");
+        return;
+    }
+    // Kept visible in species mode so the header "Activity" link always
+    // has a target; a prompt stands in until a species is picked.
+    sec.classList.remove("hidden");
+    titleEl.textContent =
+        t("species", "activity_title") +
+        (selectedSpecies ? ` — ${selectedSpecies}` : "");
+    if (!selectedSpecies) {
+        frame.innerHTML = `<div class="placeholder">${escHtml(t("species", "select_prompt"))}</div>`;
+        return;
+    }
+    const collections = JSON.stringify([
+        ...speciesState.collections,
+    ]);
+    const deployments = JSON.stringify([
+        ...speciesState.deployments,
+    ]);
+    try {
+        const svg = state.explorer.render_species_activity(
+            speciesState.project,
+            collections,
+            deployments,
+            selectedSpecies,
+            chartTheme(),
+        );
+        mountSvg(
+            document.getElementById("species-activity-frame"),
+            svg,
+            { zoomable: true },
+        );
+    } catch (e) {
+        document.getElementById(
+            "species-activity-frame",
+        ).innerHTML =
+            `<div class="placeholder">${escHtml((e && e.message) || e)}</div>`;
+    }
+}
+
+// ---- RAI map (Leaflet) ---------------------------------------------
+let speciesMap = null,
+    speciesMapLayer = null,
+    raiLegendCtl = null;
+
+function renderSpeciesMap() {
+    const sec = document.getElementById("species-map-section");
+    const available =
+        state.explorer &&
+        typeof state.explorer.map_available === "function" &&
+        state.explorer.map_available();
+    // Only offered when the CSV has coordinates. Kept visible in
+    // species mode (base map + prompt) so the header "Abundance" link
+    // always has a target.
+    if (spEl.section.classList.contains("hidden") || !available) {
+        sec.classList.add("hidden");
+        return;
+    }
+    sec.classList.remove("hidden");
+    document.getElementById("species-map-title").textContent =
+        t("species", "map_title") +
+        (selectedSpecies ? ` — ${selectedSpecies}` : "");
+    if (!speciesMap) {
+        speciesMap = L.map("species-map", {
+            scrollWheelZoom: true,
+        });
+        L.tileLayer(
+            "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+            {
+                attribution: "© OpenStreetMap · © CARTO",
+                maxZoom: 19,
+                subdomains: "abcd",
+            },
+        ).addTo(speciesMap);
+        speciesMap.setView([35, 101], 5);
+    }
+    setTimeout(() => speciesMap.invalidateSize(), 30); // the section was just shown
+    // No species picked yet: show the base map (clear any old cells).
+    if (!selectedSpecies) {
+        if (speciesMapLayer) speciesMapLayer.remove();
+        if (raiLegendCtl) raiLegendCtl.remove();
+        return;
+    }
+
+    const collections = JSON.stringify([
+        ...speciesState.collections,
+    ]);
+    const deployments = JSON.stringify([
+        ...speciesState.deployments,
+    ]);
+    let points;
+    try {
+        points = JSON.parse(
+            state.explorer.deployment_points_json(
+                speciesState.project,
+                collections,
+                deployments,
+                selectedSpecies,
+            ),
+        );
+    } catch (e) {
+        return;
+    }
+    points = points.filter((p) => p.lat != null && p.lon != null);
+    const cells = gridRai(points, 5);
+
+    if (speciesMapLayer) speciesMapLayer.remove();
+    speciesMapLayer = L.layerGroup().addTo(speciesMap);
+    const maxRai = Math.max(1e-6, ...cells.map((c) => c.rai));
+    const bounds = [];
+    for (const c of cells) {
+        L.rectangle(
+            [
+                [c.lat0, c.lon0],
+                [c.lat1, c.lon1],
+            ],
+            {
+                color: "#5a5a5a",
+                weight: 0.5,
+                fillColor: raiColor(c.rai / maxRai),
+                fillOpacity: 0.7,
+            },
+        )
+            .bindTooltip(
+                `RAI <b>${c.rai.toFixed(1)}</b><br>${c.events} events · ${c.camera_days.toFixed(0)} cam-days`,
+                { sticky: true },
+            )
+            .addTo(speciesMapLayer);
+        bounds.push([c.lat0, c.lon0], [c.lat1, c.lon1]);
+    }
+    if (bounds.length)
+        speciesMap.fitBounds(bounds, {
+            padding: [24, 24],
+            maxZoom: 12,
+        });
+    drawRaiLegend(maxRai);
+}
+
+// Bin deployment points into ~`km` cells (fixed lon scale at the mean
+// latitude so cells align) and compute RAI = events/camera_days*100.
+function gridRai(points, km) {
+    if (!points.length) return [];
+    const meanLat =
+        points.reduce((s, p) => s + p.lat, 0) / points.length;
+    const dLat = km / 111;
+    const dLon = km / (111 * Math.cos((meanLat * Math.PI) / 180));
+    const cells = new Map();
+    for (const p of points) {
+        const gi = Math.floor(p.lat / dLat),
+            gj = Math.floor(p.lon / dLon);
+        const key = gi + "|" + gj;
+        let c = cells.get(key);
+        if (!c) {
+            c = {
+                lat0: gi * dLat,
+                lat1: (gi + 1) * dLat,
+                lon0: gj * dLon,
+                lon1: (gj + 1) * dLon,
+                events: 0,
+                camera_days: 0,
+            };
+            cells.set(key, c);
+        }
+        c.events += p.events || 0;
+        c.camera_days += p.camera_days || 0;
+    }
+    return [...cells.values()].map((c) => ({
+        ...c,
+        rai:
+            c.camera_days > 0
+                ? (c.events / c.camera_days) * 100
+                : 0,
+    }));
+}
+
+// YlGn-style scale (0..1) matching the reference "observations per 100 trap nights".
+function raiColor(t) {
+    t = Math.max(0, Math.min(1, t));
+    const stops = [
+        [255, 255, 229],
+        [120, 198, 121],
+        [0, 90, 50],
+    ];
+    const seg = t < 0.5 ? 0 : 1,
+        u = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5;
+    const a = stops[seg],
+        b = stops[seg + 1];
+    const c = a.map((v, i) => Math.round(v + (b[i] - v) * u));
+    return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+function drawRaiLegend(maxRai) {
+    if (raiLegendCtl) raiLegendCtl.remove();
+    raiLegendCtl = L.control({ position: "bottomright" });
+    raiLegendCtl.onAdd = () => {
+        const div = L.DomUtil.create("div", "rai-legend");
+        div.innerHTML =
+            `<div>RAI (events per 100 cam-days)</div>` +
+            `<span class="bar" style="background:linear-gradient(to right, ${raiColor(0)}, ${raiColor(0.5)}, ${raiColor(1)})"></span>` +
+            `<span class="ends"><span>0</span><span>${maxRai.toFixed(1)}</span></span>`;
+        return div;
+    };
+    raiLegendCtl.addTo(speciesMap);
+}
+
+export function updateOpenTimeButton() {
+    const btn = document.getElementById("species-open-time");
+    btn.disabled = !selectedSpecies;
+    btn.textContent = selectedSpecies
+        ? t("species", "open_time_named", { name: selectedSpecies })
+        : t("species", "open_time");
+}
+
+function openSpeciesTime() {
+    const name = selectedSpecies;
+    if (!name || !state.fullExplorer) return;
+    const collections = JSON.stringify([
+        ...speciesState.collections,
+    ]);
+    const deployments = JSON.stringify([
+        ...speciesState.deployments,
+    ]);
+    let scoped;
+    try {
+        scoped = state.fullExplorer.species_time_explorer(
+            speciesState.project,
+            collections,
+            deployments,
+            name,
+        );
+    } catch (err) {
+        showError(err && err.message ? err.message : String(err));
+        return;
+    }
+    state.explorer = scoped;
+    state.metadata = JSON.parse(scoped.metadata_json());
+    selectedSpecies = name;
+    // Show this species' time-analysis views; mark the Time tab active so the
+    // Species tab is the clear way back (no separate banner needed).
+    spEl.timeTab.classList.add("is-active");
+    spEl.speciesTab.classList.remove("is-active");
+    spEl.section.classList.add("hidden");
+    TIME_SECTIONS.forEach((id) =>
+        document.getElementById(id).classList.remove("hidden"),
+    );
+    // This view is already scoped to one species — no collection scope.
+    timeScopeSection.classList.add("hidden");
+    syncHeaderNav(false); // showing this species' time views → time nav
+    populateControls();
+    renderAll();
+    document
+        .getElementById("section-overview")
+        .scrollIntoView({ behavior: "smooth", block: "start" });
+}

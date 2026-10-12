@@ -1,0 +1,639 @@
+// Entry point: loads the wasm, reads the CSV, and wires the page together.
+
+import init, { WasmExplorer } from "../pkg/serval_charton_web.js";
+import { closeFullscreen, fullscreenShell } from "./chart-frame.js";
+import {
+    clearError,
+    refreshErrorText,
+    showError,
+    showErrorKey,
+} from "./errors.js";
+import {
+    bucketLabel,
+    currentLang,
+    LANGUAGE_STORAGE_KEY,
+    setLang,
+    t,
+} from "./i18n.js";
+import {
+    applySpeciesText,
+    initSpeciesMode,
+    inSpeciesMode,
+    navLinks,
+    renderSpecies,
+    spEl,
+    timeChartsRenderable,
+    updateOpenTimeButton,
+} from "./species.js";
+import { state } from "./state.js";
+import {
+    bucketSelect,
+    detailCopy,
+    detailFrame,
+    detailPlaceholder,
+    exportInventoryButton,
+    hourFrame,
+    hourPlaceholder,
+    inventoryPlaceholder,
+    LAZY_TIME_THRESHOLD,
+    overviewFrame,
+    overviewPlaceholder,
+    pathLevelLabel,
+    pathLevelSelect,
+    populateControls,
+    populatePathLevelChooser,
+    populatePathLevelControl,
+    populateTimeScope,
+    renderAll,
+    renderInventory,
+    showTimePlaceholders,
+    timeScopeHint,
+    timeScopeSection,
+    updateDetailText,
+} from "./time.js";
+import { escHtml, renderInlineMarkdown } from "./util.js";
+
+let wasmReady = false;
+const langSelect = document.getElementById("lang-select");
+const heroTitle = document.getElementById("hero-title");
+const introLede = document.getElementById("intro-lede");
+const introOffline = document.getElementById("intro-offline");
+const introTech = document.getElementById("intro-tech");
+const metricLabelRows =
+    document.getElementById("metric-label-rows");
+const metricLabelDeployments = document.getElementById(
+    "metric-label-deployments",
+);
+const metricLabelRange =
+    document.getElementById("metric-label-range");
+const uploadTitle = document.getElementById("upload-title"); // the scoped explorer (built on demand)
+const uploadCopy = document.getElementById("upload-copy");
+const reloadNote = document.getElementById("reload-note");
+const csvUploadInput = document.getElementById("csv-upload");
+const filedrop = document.getElementById("filedrop");
+const filedropText = document.getElementById("filedrop-text");
+const filedropHint = document.getElementById("filedrop-hint");
+const uploadNote = document.getElementById("upload-note");
+const currentSource = document.getElementById("current-source");
+const currentSourceLabel = document.getElementById(
+    "current-source-label",
+);
+const currentSourceName = document.getElementById(
+    "current-source-name",
+);
+const reloadSourceButton = document.getElementById("reload-source");
+const reloadTitle = document.getElementById("reload-title");
+const headerUpload = document.getElementById("header-upload");
+const headerReload = document.getElementById("header-reload");
+const controlsTitle = document.getElementById("controls-title");
+const controlsCopy = document.getElementById("controls-copy");
+const bucketSelectLabel = document.getElementById(
+    "bucket-select-label",
+);
+const deploymentSelectLabel = document.getElementById(
+    "deployment-select-label",
+);
+const overviewTitle = document.getElementById("overview-title");
+const overviewCopy = document.getElementById("overview-copy");
+const detailTitle = document.getElementById("detail-title");
+const hourTitle = document.getElementById("hour-title");
+const hourCopy = document.getElementById("hour-copy");
+const inventoryTitle = document.getElementById("inventory-title");
+const inventoryCopy = document.getElementById("inventory-copy");
+const supportsFilePicker =
+    typeof window.showOpenFilePicker === "function";
+let lastSource = null;
+let lastCsvText = null;
+let lastSourceLabel = "";
+// -1 means "auto-detect the deployment path level"; >=1 forces a level.
+let lastPathIndex = -1;
+// The CSV context of the most recent load attempt, so a failed
+// path-derivation can be retried at a different level.
+let lastAttempt = null;
+// Set while offering manual path-level selection after a failed
+// auto-derivation (no explorer loaded yet); cleared on any success.
+let pendingPathSelection = null;
+
+// Show a localized hint for the deployment-from-path failure, otherwise
+// the raw error message.
+function reportLoadError(error) {
+    const message =
+        error && error.message ? error.message : String(error);
+    if (message.includes("deploy-path-error")) {
+        offerPathLevelSelection();
+    } else {
+        showError(message);
+    }
+}
+
+// Auto-derivation picked a path level that doesn't name a deployment for
+// every row. Rather than dead-ending, offer the level chooser so the user
+// can pick one that works; fall back to the "add a deployment column"
+// hint only when the path column can't yield any levels at all.
+function offerPathLevelSelection() {
+    let probe = null;
+    try {
+        probe = JSON.parse(
+            WasmExplorer.probe_path_levels(
+                lastAttempt?.csvText ?? "",
+            ),
+        );
+    } catch (probeError) {
+        probe = null;
+    }
+    if (!probe || !(probe.path_levels || []).length) {
+        showErrorKey("deploy_from_path_failed");
+        return;
+    }
+    pendingPathSelection = lastAttempt ? { ...lastAttempt } : null;
+    populatePathLevelChooser(probe);
+    showErrorKey("deploy_path_level_invalid");
+}
+
+function updateSourceControls() {
+    reloadSourceButton.disabled = !lastSource;
+    headerReload.disabled = !lastSource;
+    uploadCopy.innerHTML = renderInlineMarkdown(
+        t("static", "upload_copy"),
+    );
+    if (supportsFilePicker) {
+        reloadNote.classList.add("hidden");
+    } else {
+        reloadNote.textContent = t("static", "reload_unsupported");
+        reloadNote.classList.remove("hidden");
+    }
+    if (lastSourceLabel) {
+        currentSourceLabel.textContent = t(
+            "static",
+            "current_source_label",
+        );
+        currentSourceName.textContent = lastSourceLabel;
+        currentSource.classList.remove("hidden");
+    } else {
+        currentSource.classList.add("hidden");
+    }
+}
+
+function setMetric(id, value) {
+    document.getElementById(id).textContent = value;
+}
+
+function formatRange(start, end) {
+    return t("dynamic", "range", { start, end });
+}
+
+function applyStaticText() {
+    document.documentElement.lang = currentLang;
+    document.title = t("static", "page_title");
+    langSelect.value = currentLang;
+    langSelect.setAttribute(
+        "aria-label",
+        t("static", "lang_label"),
+    );
+    heroTitle.textContent = t("static", "hero_title");
+    introLede.textContent = t("static", "intro_lede");
+    introOffline.textContent = t("static", "intro_offline");
+    introTech.textContent = t("static", "intro_tech");
+    navLinks.upload.textContent = t("static", "nav_upload");
+    navLinks.controls.textContent = t("static", "nav_controls");
+    navLinks.overview.textContent = t("static", "nav_overview");
+    navLinks.detail.textContent = t("static", "nav_detail");
+    navLinks.inventory.textContent = t("static", "nav_inventory");
+    navLinks.species.textContent = t("static", "nav_species");
+    navLinks.activity.textContent = t("static", "nav_activity");
+    navLinks.map.textContent = t("static", "nav_map");
+    document.getElementById("time-project-label").textContent = t("static", "time_project");
+    document.getElementById("time-collection-label").textContent = t("static", "time_collection");
+    timeScopeHint.textContent = t("static", "time_scope_hint");
+    metricLabelRows.textContent = t("static", "metric_rows");
+    metricLabelDeployments.textContent = t(
+        "static",
+        "metric_deployments",
+    );
+    metricLabelRange.textContent = t("static", "metric_range");
+    uploadTitle.textContent = t("static", "upload_title");
+    filedropText.textContent = t("static", "filedrop_text");
+    filedropHint.textContent = t("static", "filedrop_hint");
+    uploadNote.textContent = t("static", "upload_note");
+    reloadTitle.textContent = t("static", "reload_source");
+    headerUpload.textContent = t("static", "header_upload");
+    headerReload.textContent = t("static", "header_reload");
+    controlsTitle.textContent = t("static", "controls_title");
+    controlsCopy.textContent = t("static", "controls_copy");
+    controlsCopy.hidden = !controlsCopy.textContent.trim();
+    bucketSelectLabel.textContent = t("static", "bucket_label");
+    deploymentSelectLabel.textContent = t(
+        "static",
+        "deployment_label",
+    );
+    pathLevelLabel.textContent = t("static", "path_level_label");
+    overviewTitle.textContent = t("static", "overview_title");
+    overviewCopy.textContent = t("static", "overview_copy");
+    if (overviewPlaceholder) {
+        overviewPlaceholder.textContent = t(
+            "static",
+            "overview_placeholder",
+        );
+    }
+    detailTitle.textContent = t("static", "detail_title");
+    detailCopy.textContent = t("static", "detail_copy_base");
+    if (detailPlaceholder) {
+        detailPlaceholder.textContent = t(
+            "static",
+            "detail_placeholder",
+        );
+    }
+    hourTitle.textContent = t("static", "hour_title");
+    hourCopy.textContent = t("static", "hour_copy");
+    if (hourPlaceholder) {
+        hourPlaceholder.textContent = t(
+            "static",
+            "hour_placeholder",
+        );
+    }
+    inventoryTitle.textContent = t("static", "inventory_title");
+    inventoryCopy.textContent = t("static", "inventory_copy");
+    inventoryCopy.hidden = !inventoryCopy.textContent.trim();
+    exportInventoryButton.textContent = t(
+        "static",
+        "inventory_export",
+    );
+    if (inventoryPlaceholder) {
+        inventoryPlaceholder.textContent = t(
+            "static",
+            "inventory_placeholder",
+        );
+    }
+
+    for (const option of bucketSelect.options) {
+        option.textContent = bucketLabel(option.value);
+    }
+    applySpeciesText();
+}
+
+function applyLanguage() {
+    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, currentLang);
+    applyStaticText();
+    updateSourceControls();
+    refreshErrorText();
+    if (state.metadata) {
+        setMetric(
+            "metric-range",
+            formatRange(state.metadata.range_start, state.metadata.range_end),
+        );
+    }
+    updateDetailText();
+    if (state.metadata) {
+        renderInventory();
+        populatePathLevelControl();
+    }
+    // Re-render the species panel so its chart text + table headers pick up
+    // the new language (only when it's the active view).
+    if (
+        state.explorer &&
+        !document
+            .getElementById("section-species")
+            .classList.contains("hidden")
+    ) {
+        updateOpenTimeButton();
+        renderSpecies();
+    }
+}
+
+async function loadExplorer(
+    csvText,
+    sourceLabel,
+    source = null,
+    pathIndex = -1,
+) {
+    if (!wasmReady) {
+        throw new Error(t("error", "wasm_not_ready"));
+    }
+
+    clearError();
+    lastAttempt = { csvText, sourceLabel, source };
+
+    // Paint a "parsing" state before the (main-thread-blocking) build.
+    showParsingState();
+    await yieldToPaint();
+
+    // Only the light species view is parsed here now; the heavy
+    // time-analysis model is built lazily (on first render / scope).
+    const nextExplorer = new WasmExplorer(csvText, pathIndex);
+    const light = JSON.parse(nextExplorer.light_metadata_json());
+
+    state.explorer = nextExplorer;
+    state.metadata = light;
+    state.fullExplorer = nextExplorer;
+    state.fullMetadata = light;
+    pendingPathSelection = null;
+    lastCsvText = csvText;
+    lastSourceLabel = sourceLabel;
+    lastPathIndex = pathIndex;
+    if (source) {
+        lastSource = source;
+        updateSourceControls();
+    }
+
+    setMetric("metric-rows", light.rows_display);
+    setMetric("metric-deployments", light.deployments_display);
+    setMetric(
+        "metric-range",
+        formatRange(light.range_start, light.range_end),
+    );
+
+    // Big multi-collection datasets: don't draw a whole-dataset overview
+    // (1000+ deployments = an unusably large, slow SVG). Require a scope.
+    state.timeExplorer = null;
+    state.timeLazy =
+        light.has_collection &&
+        light.deployments > LAZY_TIME_THRESHOLD;
+    populateTimeScope();
+    if (state.timeLazy) {
+        showTimePlaceholders();
+    } else {
+        // Small dataset: build the full time model now and render.
+        timeScopeSection.classList.add("hidden");
+        state.metadata = JSON.parse(nextExplorer.metadata_json());
+        state.fullMetadata = state.metadata;
+        setMetric("metric-rows", state.metadata.rows_display);
+        setMetric("metric-deployments", state.metadata.deployments_display);
+        setMetric(
+            "metric-range",
+            formatRange(state.metadata.range_start, state.metadata.range_end),
+        );
+        populateControls();
+        await renderAll();
+    }
+    initSpeciesMode();
+}
+
+// Double-rAF so the browser actually paints before we block the thread.
+const yieldToPaint = () =>
+    new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+
+function showParsingState() {
+    const msg = `<div class="placeholder">${escHtml(t("static", "parsing"))}</div>`;
+    overviewFrame.innerHTML = msg;
+    detailFrame.innerHTML = msg;
+    hourFrame.innerHTML = msg;
+    if (spEl.frame) spEl.frame.innerHTML = msg;
+    setMetric("metric-rows", "…");
+    setMetric("metric-deployments", "…");
+    setMetric("metric-range", "…");
+}
+
+async function openLocalCsvFromDisk() {
+    if (!supportsFilePicker) {
+        csvUploadInput.click();
+        return;
+    }
+
+    const [handle] = await window.showOpenFilePicker({
+        multiple: false,
+        types: [
+            {
+                description:
+                    currentLang === "zh" ? "CSV 文件" : "CSV files",
+                accept: {
+                    "text/csv": [".csv"],
+                    "text/plain": [".csv"],
+                },
+            },
+        ],
+    });
+
+    if (!handle) {
+        return;
+    }
+
+    const file = await handle.getFile();
+    const csvText = await file.text();
+    await loadExplorer(csvText, file.name, {
+        kind: "file-handle",
+        label: file.name,
+        handle,
+    });
+}
+
+async function reloadCurrentSource() {
+    if (!lastSource) {
+        showErrorKey("reload_without_source");
+        return;
+    }
+
+    clearError();
+
+    if (lastSource.kind === "file-handle") {
+        const file = await lastSource.handle.getFile();
+        const csvText = await file.text();
+        await loadExplorer(
+            csvText,
+            file.name,
+            {
+                kind: "file-handle",
+                label: file.name,
+                handle: lastSource.handle,
+            },
+            lastPathIndex,
+        );
+        return;
+    }
+
+    csvUploadInput.click();
+}
+
+async function loadFromFile(file) {
+    if (!file) {
+        return;
+    }
+    try {
+        const csvText = await file.text();
+        await loadExplorer(csvText, file.name, {
+            kind: "upload",
+            label: file.name,
+        });
+    } catch (error) {
+        reportLoadError(error);
+    }
+}
+
+csvUploadInput.addEventListener("change", async (event) => {
+    await loadFromFile(event.target.files?.[0]);
+    event.target.value = "";
+});
+
+// Pick a CSV: uses the native file picker (with a reusable handle where
+// supported) so an uploaded source can be reloaded from disk.
+async function chooseCsv() {
+    try {
+        await openLocalCsvFromDisk();
+    } catch (error) {
+        if (error && error.name === "AbortError") {
+            return; // user cancelled the picker
+        }
+        // showOpenFilePicker sometimes rejects with a security /
+        // "user activation required" error (e.g. when the gesture is
+        // considered stale). Fall back to the plain file input, which
+        // is far more permissive about activation.
+        const activationIssue =
+            error &&
+            (error.name === "SecurityError" ||
+                error.name === "NotAllowedError" ||
+                /user activation/i.test(error.message || ""));
+        if (activationIssue) {
+            csvUploadInput.click();
+            return;
+        }
+        reportLoadError(error);
+    }
+}
+
+async function reloadSource() {
+    try {
+        await reloadCurrentSource();
+    } catch (error) {
+        reportLoadError(error);
+    }
+}
+
+filedrop.addEventListener("click", chooseCsv);
+filedrop.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        chooseCsv();
+    }
+});
+for (const type of ["dragenter", "dragover"]) {
+    filedrop.addEventListener(type, (event) => {
+        event.preventDefault();
+        filedrop.classList.add("dragover");
+    });
+}
+for (const type of ["dragleave", "dragend"]) {
+    filedrop.addEventListener(type, () =>
+        filedrop.classList.remove("dragover"),
+    );
+}
+filedrop.addEventListener("drop", async (event) => {
+    event.preventDefault();
+    filedrop.classList.remove("dragover");
+    await loadFromFile(event.dataTransfer?.files?.[0]);
+});
+
+// A file dropped outside the zone would otherwise navigate the browser
+// away from the app; swallow those drops.
+window.addEventListener("dragover", (event) =>
+    event.preventDefault(),
+);
+window.addEventListener("drop", (event) => event.preventDefault());
+
+reloadSourceButton.addEventListener("click", reloadSource);
+headerUpload.addEventListener("click", chooseCsv);
+headerReload.addEventListener("click", reloadSource);
+
+pathLevelSelect.addEventListener("change", async () => {
+    const context = pendingPathSelection
+        ? pendingPathSelection
+        : lastCsvText
+          ? {
+                csvText: lastCsvText,
+                sourceLabel: lastSourceLabel,
+                source: null,
+            }
+          : null;
+    if (!context) {
+        return;
+    }
+    const index = Number(pathLevelSelect.value);
+    try {
+        // Re-parse the same CSV, deriving deployments from the chosen level.
+        await loadExplorer(
+            context.csvText,
+            context.sourceLabel,
+            context.source ?? null,
+            index,
+        );
+    } catch (error) {
+        const message =
+            error && error.message ? error.message : String(error);
+        if (message.includes("deploy-path-error")) {
+            // Keep the chooser and the user's selection; flag this level.
+            showErrorKey("deploy_path_level_invalid");
+        } else {
+            reportLoadError(error);
+        }
+    }
+});
+
+document
+    .getElementById("theme-toggle")
+    .addEventListener("click", async () => {
+        const next =
+            document.documentElement.getAttribute("data-theme") ===
+            "dark"
+                ? "light"
+                : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try {
+            localStorage.setItem("caracal.theme", next);
+        } catch (error) {
+            /* storage may be unavailable; the toggle still works for the session */
+        }
+        // Charts are baked SVGs, so re-render them in the new theme —
+        // but only what's actually on screen (re-rendering the full
+        // time charts is expensive on big datasets).
+        if (state.explorer) {
+            if (fullscreenShell.classList.contains("is-open")) {
+                closeFullscreen();
+            }
+            try {
+                if (inSpeciesMode()) {
+                    renderSpecies();
+                } else if (timeChartsRenderable()) {
+                    await renderAll();
+                }
+            } catch (error) {
+                showError(
+                    error && error.message
+                        ? error.message
+                        : String(error),
+                );
+            }
+        }
+    });
+
+langSelect.addEventListener("change", async () => {
+    const nextLang = langSelect.value === "zh" ? "zh" : "en";
+    if (nextLang === currentLang) {
+        return;
+    }
+
+    try {
+        setLang(nextLang);
+        applyLanguage(); // re-renders the species panel when it's active
+        if (fullscreenShell.classList.contains("is-open")) {
+            closeFullscreen();
+        }
+        if (state.explorer && !inSpeciesMode() && timeChartsRenderable()) {
+            await renderAll();
+        }
+    } catch (error) {
+        showError(
+            error && error.message ? error.message : String(error),
+        );
+    }
+});
+
+try {
+    applyLanguage();
+    await init();
+    wasmReady = true;
+    updateSourceControls();
+} catch (error) {
+    showError(
+        error && error.message ? error.message : String(error),
+    );
+}

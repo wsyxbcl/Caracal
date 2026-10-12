@@ -12,6 +12,15 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// with what the page loads.
 const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/index.html", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
+    ("/css/app.css", "text/css; charset=utf-8", include_bytes!("../web/css/app.css")),
+    ("/js/app.js", JS, include_bytes!("../web/js/app.js")),
+    ("/js/chart-frame.js", JS, include_bytes!("../web/js/chart-frame.js")),
+    ("/js/errors.js", JS, include_bytes!("../web/js/errors.js")),
+    ("/js/i18n.js", JS, include_bytes!("../web/js/i18n.js")),
+    ("/js/species.js", JS, include_bytes!("../web/js/species.js")),
+    ("/js/state.js", JS, include_bytes!("../web/js/state.js")),
+    ("/js/time.js", JS, include_bytes!("../web/js/time.js")),
+    ("/js/util.js", JS, include_bytes!("../web/js/util.js")),
     ("/trap_info_export.js", JS, include_bytes!("../web/trap_info_export.js")),
     ("/vendor/leaflet.css", "text/css; charset=utf-8", include_bytes!("../web/vendor/leaflet.css")),
     ("/vendor/leaflet.js", JS, include_bytes!("../web/vendor/leaflet.js")),
@@ -243,12 +252,14 @@ mod tests {
         }
         // The wasm is fetched by the generated glue, not imported.
         assert_eq!(route("/pkg/serval_charton_web_bg.wasm").status_code, 200);
+        assert!(seen.contains(&"/js/species.js".to_string()));
         assert!(seen.contains(&"/vendor/leaflet.js".to_string()));
     }
 
     #[test]
     fn unknown_paths_are_not_found() {
         assert_eq!(route("/").status_code, 200);
+        assert_eq!(route("/js/").status_code, 404);
         assert_eq!(route("/../Cargo.toml").status_code, 404);
     }
 
