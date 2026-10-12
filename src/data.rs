@@ -2,11 +2,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
@@ -15,8 +14,6 @@ use clap::ValueEnum;
 use polars::prelude::*;
 use polars_io::mmap::MmapBytesReader;
 use polars_io::prelude::{CsvReadOptions, SerReader};
-
-const CSV_INFER_SCHEMA_LENGTH: usize = 1_000;
 
 #[cfg_attr(not(target_arch = "wasm32"), derive(ValueEnum))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -440,19 +437,20 @@ pub struct DeployPathProbe {
 }
 
 /// Read a CSV into a normalized frame plus its resolved column indices.
-fn parse_frame<R>(mut reader: R) -> Result<(DataFrame, ColumnIndices)>
+fn parse_frame<R>(reader: R) -> Result<(DataFrame, ColumnIndices)>
 where
     R: Read + Seek + Send + Sync + MmapBytesReader,
 {
-    let headers = inspect_csv_headers(&mut reader)?;
+    // Every column is read as text, as Serval reads `tags.csv`: inference
+    // would turn `001` into 1 and could fail on a column that is numeric only
+    // in its first rows. Columns that need numbers parse them per cell.
     let frame = CsvReadOptions::default()
         .with_has_header(true)
-        .with_infer_schema_length(Some(CSV_INFER_SCHEMA_LENGTH))
-        .with_schema_overwrite(headers.schema_overwrite())
+        .with_infer_schema_length(Some(0))
         .into_reader_with_file_handle(reader)
         .finish()
         .context("failed to read CSV with Polars")?;
-    let frame = normalize_frame_headers(frame, &headers)?;
+    let frame = normalize_frame_headers(frame)?;
     let indices = ColumnIndices::from_dataframe(&frame)?;
     Ok((frame, indices))
 }
@@ -610,91 +608,28 @@ fn deployment_from_path(path: &str, deploy_path_index: i32) -> Result<String> {
     Ok(components[index].to_string())
 }
 
-#[derive(Clone, Debug)]
-struct CsvHeaders {
-    raw_headers: Vec<String>,
-    normalized_headers: Vec<String>,
-}
-
-impl CsvHeaders {
-    fn schema_overwrite(&self) -> Option<SchemaRef> {
-        let fields = self
-            .raw_headers
-            .iter()
-            .zip(self.normalized_headers.iter())
-            .filter_map(|(raw, normalized)| match normalized.as_str() {
-                "path" | "deployment" | "datetime" | "media_type" | "xmp_update_datetime"
-                | "latitude" | "longitude" => {
-                    Some(Field::new(raw.as_str().into(), DataType::String))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-
-        (!fields.is_empty()).then(|| Arc::new(Schema::from_iter(fields)))
-    }
-}
-
-fn inspect_csv_headers<R>(reader: &mut R) -> Result<CsvHeaders>
-where
-    R: Read + Seek,
-{
-    let mut header_line = String::new();
-    {
-        let mut buffered = BufReader::new(&mut *reader);
-        buffered
-            .read_line(&mut header_line)
-            .context("failed to read CSV headers")?;
-    }
-
-    if header_line.is_empty() {
-        bail!("the input CSV is empty");
-    }
-
-    reader
-        .seek(SeekFrom::Start(0))
-        .context("failed to rewind CSV reader after header scan")?;
-
-    let raw_headers = parse_csv_header_line(&header_line);
-    let normalized_headers = raw_headers
-        .iter()
-        .map(|header| normalize_header_name(header))
+/// Trim header names and drop a UTF-8 BOM, which Excel writes in front of the
+/// first one. A name is left alone if its cleaned form is already taken.
+fn normalize_frame_headers(mut frame: DataFrame) -> Result<DataFrame> {
+    let raw_headers = frame
+        .get_column_names_owned()
+        .into_iter()
+        .map(|name| name.to_string())
         .collect::<Vec<_>>();
-
-    Ok(CsvHeaders {
-        raw_headers,
-        normalized_headers,
-    })
-}
-
-fn parse_csv_header_line(line: &str) -> Vec<String> {
-    line.trim_end_matches(['\r', '\n'])
-        .split(',')
-        .map(|header| header.trim().trim_matches('"').to_string())
-        .collect()
-}
-
-fn normalize_header_name(header: &str) -> String {
-    header.trim().trim_start_matches('\u{feff}').to_string()
-}
-
-fn normalize_frame_headers(mut frame: DataFrame, headers: &CsvHeaders) -> Result<DataFrame> {
-    for (raw, normalized) in headers
-        .raw_headers
-        .iter()
-        .zip(headers.normalized_headers.iter())
-    {
-        if raw != normalized
-            && frame.get_column_index(raw).is_some()
-            && frame.get_column_index(normalized).is_none()
-        {
+    for raw in raw_headers {
+        let normalized = normalize_header_name(&raw);
+        if raw != normalized && frame.get_column_index(&normalized).is_none() {
             frame
-                .rename(raw, normalized.as_str().into())
+                .rename(&raw, normalized.as_str().into())
                 .with_context(|| format!("failed to normalize CSV header '{raw}'"))?;
         }
     }
 
     Ok(frame)
+}
+
+fn normalize_header_name(header: &str) -> String {
+    header.trim().trim_start_matches('\u{feff}').to_string()
 }
 
 fn required_trimmed_string(
@@ -1388,6 +1323,7 @@ mod tests {
         assert_eq!(data.default_deployment(), "explicit");
     }
 
+
     #[test]
     fn offset_is_ignored_not_applied() {
         // Camera time is local (Serval's rule): the written clock time stands.
@@ -1409,6 +1345,29 @@ mod tests {
             a.jpg,dep,2024-05-15T10:46:46+08:00\n";
         let data = PreparedData::from_csv_text(csv, None).expect("parse csv");
         assert_eq!(data.min_timestamp, expected);
+    }
+
+    #[test]
+    fn every_column_is_read_as_text() {
+        // Leading zeros survive, and a column that looks numeric for the first
+        // rows does not fail the read when text turns up later.
+        let mut csv = String::from("path,deployment,datetime,custom\n");
+        for row in 0..1_200 {
+            csv.push_str(&format!("a{row}.jpg,007,2025-03-01 06:00:00,{row}\n"));
+        }
+        csv.push_str("z.jpg,007,2025-03-01 06:00:00,not a number\n");
+        let data = PreparedData::from_csv_text(&csv, None).expect("parse csv");
+        assert_eq!(data.default_deployment(), "007");
+    }
+
+    #[test]
+    fn headers_come_from_the_csv_reader() {
+        // A BOM, surrounding spaces and a quoted name with a comma in it.
+        let csv = "\u{feff}path,\"note, free text\", deployment ,datetime\n\
+            a.jpg,\"x, y\",dep1,2025-03-01 06:00:00\n";
+        let data = PreparedData::from_csv_text(csv, None).expect("parse csv");
+        assert!(!data.deployment_source.from_path);
+        assert_eq!(data.default_deployment(), "dep1");
     }
 
 }
