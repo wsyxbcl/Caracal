@@ -784,7 +784,30 @@ function pickAt(pos, event) {
     } else {
         anchor = pos;
     }
-    render();
+    markSelection();
+}
+
+// Focus and selection change on every click and arrow key but only move marks
+// on what is drawn, so they do not redraw the panel. A redraw between the two
+// clicks of a double-click is also what kept the double-click from counting.
+function markSelection() {
+    for (const node of el.section.querySelectorAll(".rv-tile[data-i], tr[data-i]")) {
+        const i = Number(node.dataset.i);
+        node.classList.toggle("is-focus", focus === i);
+        node.classList.toggle("is-selected", selected.has(i));
+        const box = node.querySelector('input[data-action="select"]');
+        if (box) box.checked = selected.has(i);
+    }
+    const all = el.list.querySelector('input[data-action="select-all"]');
+    if (all && view === "table") all.checked = shown.length > 0 && selected.size >= shown.length && shown.every((i) => selected.has(i));
+    renderBatch();
+}
+
+// The files only (rows or tiles, and the viewer), not the filters.
+function renderItems() {
+    if (view === "grid") renderGrid();
+    else renderList();
+    if (viewing !== null) renderViewer();
 }
 
 // ---- viewer ---------------------------------------------------------------------
@@ -1101,7 +1124,7 @@ function wire() {
         }
         if (button.dataset.action === "clear-selection") {
             selected = new Set();
-            render();
+            markSelection();
         }
     });
 
@@ -1111,7 +1134,7 @@ function wire() {
         if (control?.dataset.action === "select-all") {
             const all = shown.every((i) => selected.has(i));
             selected = all ? new Set() : new Set(shown);
-            render();
+            markSelection();
             return;
         }
         if (!tr) return;
@@ -1160,7 +1183,7 @@ function wire() {
         } else if (event.key === "Escape") {
             event.stopPropagation();
             editor = null;
-            render();
+            renderItems();
         }
     });
     el.section.addEventListener("focusout", (event) => {
@@ -1168,7 +1191,7 @@ function wire() {
         if (!editor || !event.target.closest(".rv-add-box")) return;
         if (event.relatedTarget?.closest?.(".rv-add-box")) return;
         editor = null;
-        render();
+        renderItems();
     });
     el.mediaLink.addEventListener("click", chooseFolder);
     el.folderInput.addEventListener("change", () => {
@@ -1213,7 +1236,7 @@ function recordAction(i, control) {
     if (action === "select") {
         if (selected.has(i)) selected.delete(i);
         else selected.add(i);
-        render();
+        markSelection();
     } else if (action === "rate") {
         const current = JSON.parse(session.records_json(Uint32Array.of(i)))[0].rating ?? 0;
         rate([i], current === Number(value) ? 0 : Number(value));
@@ -1223,7 +1246,7 @@ function recordAction(i, control) {
         else edit({ op: "remove_individual", files, individual: value });
     } else if (action === "add") {
         editor = { index: i, field };
-        render();
+        renderItems();
     }
 }
 
@@ -1276,7 +1299,7 @@ function onKey(event) {
     }
     if (key === "Escape" && selected.size) {
         selected = new Set();
-        render();
+        markSelection();
         return;
     }
     const pos = focus === null ? -1 : shown.indexOf(focus);
@@ -1297,8 +1320,12 @@ function onKey(event) {
     const next = pos < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, pos + step));
     focus = shown[next];
     anchor = next;
-    if (view === "table") page = Math.floor(next / PAGE_SIZE);
-    render();
-    if (view === "grid") grid.reveal(next);
-    else el.list.querySelector("tr.is-focus")?.scrollIntoView({ block: "nearest" });
+    if (view === "grid") {
+        grid.reveal(next);
+    } else if (Math.floor(next / PAGE_SIZE) !== page) {
+        page = Math.floor(next / PAGE_SIZE);
+        renderList();
+    }
+    markSelection();
+    if (view === "table") el.list.querySelector("tr.is-focus")?.scrollIntoView({ block: "nearest" });
 }
