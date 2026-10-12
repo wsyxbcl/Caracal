@@ -138,14 +138,14 @@ export function want(paths, width, onReady) {
         if (cache.has(key)) continue;
         let entry = waiting.get(key);
         if (!entry) {
-            entry = { path, width, listeners: [] };
+            entry = { path, width, listeners: [], started: false };
             waiting.set(key, entry);
         }
         if (!entry.listeners.includes(onReady)) entry.listeners.push(onReady);
-        keys.push(key);
+        if (!entry.started) keys.push(key);
     }
     const wanted = new Set(keys);
-    for (const key of queue) if (!wanted.has(key)) waiting.delete(key);
+    for (const key of queue) if (!wanted.has(key) && !waiting.get(key)?.started) waiting.delete(key);
     queue = keys;
     pump();
 }
@@ -154,7 +154,8 @@ function pump() {
     while (active < workers.length * PER_WORKER && queue.length) {
         const key = queue.shift();
         const entry = waiting.get(key);
-        if (!entry) continue;
+        if (!entry || entry.started) continue;
+        entry.started = true;
         active++;
         const asked = generation;
         ask(anyWorker(), { kind: "thumb", width: entry.width, ...request(entry.path) })
@@ -162,9 +163,12 @@ function pump() {
             .catch((error) => store(asked, key, { error: error.message === "video" ? "video" : "missing" }))
             .finally(() => {
                 active--;
-                const done = waiting.get(key);
-                waiting.delete(key);
-                for (const listener of done?.listeners ?? []) listener(done.path);
+                // Only the request this decode served: after a reset the same
+                // picture may be waiting again, for a decode of its own.
+                if (waiting.get(key) === entry) {
+                    waiting.delete(key);
+                    for (const listener of entry.listeners) listener(entry.path);
+                }
                 pump();
             });
     }
