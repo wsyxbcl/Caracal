@@ -1447,3 +1447,261 @@ tbody tr:hover {
 .rv-note.hidden {
     display: none;
 }
+
+/* Review: media folder, view switch, grid and viewer */
+
+.rv-media {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-top: 10px;
+}
+.rv-media-status {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+.rv-media-status.is-problem {
+    color: var(--accent-strong);
+}
+.rv-views {
+    display: inline-flex;
+}
+.rv-views button {
+    border-radius: 0;
+}
+.rv-views button:first-child {
+    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.rv-views button:last-child {
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    margin-left: -1px;
+}
+.rv-views button[aria-pressed="true"] {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    position: relative;
+}
+
+.rv-grid {
+    height: min(76vh, 980px);
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+}
+.rv-grid:focus-visible {
+    outline: 2px solid var(--accent-border);
+}
+.rv-grid-spacer {
+    position: relative;
+    margin: 12px;
+}
+.rv-grid-rows {
+    position: absolute;
+    left: 0;
+    right: 0;
+    display: grid;
+}
+.rv-tile {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+}
+.rv-tile.is-selected {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+}
+.rv-tile.is-focus {
+    border-color: var(--accent);
+    outline: 1px solid var(--accent);
+}
+.rv-tile.is-out {
+    opacity: 0.45;
+}
+/* Photos are letterboxed, not cropped: a reviewer must see the whole frame.
+   Dark bars, in both themes, read as the edge of a picture. */
+.rv-thumb {
+    aspect-ratio: 4 / 3;
+    display: grid;
+    place-items: center;
+    background: #1d1d20;
+    overflow: hidden;
+}
+.rv-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.rv-thumb-note {
+    display: grid;
+    gap: 2px;
+    padding: 8px;
+    color: #a6a6ad;
+    font-size: 0.78rem;
+    text-align: center;
+    word-break: break-all;
+}
+.rv-thumb-note b {
+    color: #ececf0;
+    font-weight: 600;
+}
+.rv-thumb-note.is-pending {
+    opacity: 0.55;
+}
+.rv-thumb-note.is-missing b {
+    color: #f0a06a;
+}
+.rv-tile-meta {
+    height: 64px;
+    padding: 5px 9px;
+    display: grid;
+    align-content: start;
+    font-size: 0.82rem;
+    line-height: 1.35;
+}
+.rv-tile-labels,
+.rv-tile-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.rv-tile-labels {
+    font-weight: 600;
+}
+.rv-tile-labels.is-none,
+.rv-tile-sub {
+    color: var(--muted);
+    font-weight: 400;
+}
+.rv-tile-sub {
+    font-variant-numeric: tabular-nums;
+}
+.rv-tile-edited {
+    color: var(--accent);
+    font-weight: 600;
+}
+.rv-tile-stars .rv-star {
+    font-size: 1rem;
+}
+
+.rv-viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    background: var(--bg);
+}
+.rv-viewer.hidden {
+    display: none;
+}
+.rv-viewer-media {
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    background: #111113;
+    min-width: 0;
+}
+.rv-viewer-media img,
+.rv-viewer-media video {
+    max-width: 100%;
+    max-height: calc(100vh - 24px);
+    object-fit: contain;
+}
+.rv-viewer-note {
+    display: grid;
+    gap: 10px;
+    max-width: 40em;
+    color: #d8d8dc;
+    text-align: center;
+}
+.rv-viewer-note code {
+    color: #ffffff;
+    word-break: break-all;
+}
+.rv-viewer-side {
+    overflow: auto;
+    padding: 16px 18px;
+    border-left: 1px solid var(--line);
+    background: var(--card);
+    display: grid;
+    align-content: start;
+    gap: 12px;
+}
+.rv-viewer-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+.rv-viewer-pos {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.rv-viewer-nav {
+    display: flex;
+    gap: 6px;
+}
+.rv-viewer-nav button {
+    padding: 6px 10px;
+}
+.rv-viewer-name {
+    margin: 0;
+    font-size: 1.1rem;
+    word-break: break-all;
+}
+.rv-viewer-fields {
+    display: grid;
+    gap: 12px;
+}
+.rv-viewer-row {
+    display: grid;
+    gap: 4px;
+}
+.rv-viewer-label {
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    font-weight: 600;
+}
+.rv-path {
+    font-size: 0.85rem;
+    word-break: break-all;
+}
+.rv-viewer-row .link-button {
+    justify-self: start;
+}
+/* The page behind the viewer does not scroll. */
+html.rv-viewer-open {
+    overflow: hidden;
+}
+@media (max-width: 52rem) {
+    .rv-viewer {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 55vh auto;
+        overflow: auto;
+    }
+    .rv-viewer-media {
+        height: 55vh;
+    }
+    .rv-viewer-media img,
+    .rv-viewer-media video {
+        max-height: calc(55vh - 24px);
+    }
+    .rv-viewer-side {
+        border-left: none;
+        border-top: 1px solid var(--line);
+    }
+}

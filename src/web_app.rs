@@ -17,8 +17,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/js/chart-frame.js", JS, include_bytes!("../web/js/chart-frame.js")),
     ("/js/errors.js", JS, include_bytes!("../web/js/errors.js")),
     ("/js/i18n.js", JS, include_bytes!("../web/js/i18n.js")),
+    ("/js/media.js", JS, include_bytes!("../web/js/media.js")),
+    ("/js/media-worker.js", JS, include_bytes!("../web/js/media-worker.js")),
     ("/js/modes.js", JS, include_bytes!("../web/js/modes.js")),
     ("/js/review.js", JS, include_bytes!("../web/js/review.js")),
+    ("/js/review-grid.js", JS, include_bytes!("../web/js/review-grid.js")),
     ("/js/species.js", JS, include_bytes!("../web/js/species.js")),
     ("/js/state.js", JS, include_bytes!("../web/js/state.js")),
     ("/js/time.js", JS, include_bytes!("../web/js/time.js")),
@@ -275,7 +278,7 @@ mod tests {
 
     fn relative_references(text: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for marker in ["src=\"", "href=\"", "from \"", "import(\""] {
+        for marker in ["src=\"", "href=\"", "from \"", "import(\"", "new URL(\""] {
             for (index, _) in text.match_indices(marker) {
                 let rest = &text[index + marker.len()..];
                 let value = &rest[..rest.find('"').unwrap_or(0)];

@@ -6,11 +6,20 @@
 import initReview, { ReviewSession } from "../pkg-review/caracal_review.js";
 import { clearError, showError } from "./errors.js";
 import { t } from "./i18n.js";
+import * as media from "./media.js";
+import { VirtualGrid } from "./review-grid.js";
 import { escAttr, escHtml } from "./util.js";
 
 const PAGE_SIZE = 100;
 const STORAGE_PREFIX = "caracal.review.v1:";
-const FACETS = ["species", "individuals", "deployments", "folders"];
+const VIEW_KEY = "caracal.review.view";
+// Grid tiles: the narrowest a tile gets, the gap between them, and the height
+// of the text under each 4:3 picture.
+const TILE_MIN = 190;
+const TILE_GAP = 12;
+const TILE_META = 66;
+// Thumbnail widths decoded, so tiles of slightly different sizes share a cache.
+const THUMB_WIDTHS = [240, 360, 480, 640];
 
 const el = {
     section: document.getElementById("section-review"),
@@ -29,6 +38,15 @@ const el = {
     exportHint: document.getElementById("review-export-hint"),
     filters: document.getElementById("review-filters"),
     batch: document.getElementById("review-batch"),
+    mediaLink: document.getElementById("review-media-link"),
+    mediaStatus: document.getElementById("review-media-status"),
+    folderInput: document.getElementById("review-folder-input"),
+    views: document.getElementById("review-views"),
+    grid: document.getElementById("review-grid"),
+    tableWrap: document.getElementById("review-table"),
+    viewer: document.getElementById("review-viewer"),
+    viewerMedia: document.getElementById("review-viewer-media"),
+    viewerSide: document.getElementById("review-viewer-side"),
     list: document.getElementById("review-list"),
     pager: document.getElementById("review-pager"),
     keys: document.getElementById("review-keys"),
@@ -49,6 +67,25 @@ let editor = null; // { index, field } of an open "add" box
 let facetLists = {}; // facet -> values, in the order shown
 let facetQuery = {}; // facet -> search text
 let wired = false;
+let view = readView(); // "grid" | "table"
+let grid = null; // VirtualGrid
+let scrollReset = true; // the next grid draw starts at the top
+let prepared = new Map(); // grid position -> record, for the rows drawn
+let anchor = null; // where a Shift-click range starts, as a position in `shown`
+let viewing = null; // position in `shown` open in the viewer, or null
+let viewerToken = 0; // a newer file in the viewer makes older loads stale
+const viewerUrls = new Map(); // media path -> object URL, the viewer's file and neighbours
+let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
+let mediaReport = null; // what the status line says about the media
+let pickerOpen = false;
+
+function readView() {
+    try {
+        return localStorage.getItem(VIEW_KEY) === "table" ? "table" : "grid";
+    } catch {
+        return "grid";
+    }
+}
 
 function noFilters() {
     return {
@@ -86,6 +123,11 @@ export async function open(nextTable) {
 }
 
 function build(edits) {
+    if (viewing !== null) {
+        viewing = null;
+        el.viewer.classList.add("hidden");
+        document.documentElement.classList.remove("rv-viewer-open");
+    }
     session?.free();
     session = null;
     filters = noFilters();
@@ -111,6 +153,7 @@ function build(edits) {
     }
     renderDatalists();
     refresh();
+    relink();
 }
 
 function showEmpty(text) {
@@ -182,6 +225,11 @@ export function applyText() {
     el.exportShown.textContent = t("review", "export_shown");
     el.exportHint.textContent = t("review", "export_hint");
     el.keys.textContent = t("review", "keys");
+    for (const button of el.views.querySelectorAll("[data-view]")) {
+        button.textContent = t("review", `view_${button.dataset.view}`);
+    }
+    el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    renderMediaStatus();
     if (!table) el.empty.textContent = t("review", "empty");
     if (session) render();
 }
@@ -189,6 +237,7 @@ export function applyText() {
 // Run the filters again: the list order is fixed between refreshes so a file
 // edited out of the filter stays in place (dimmed) instead of jumping away.
 function refresh() {
+    scrollReset = true;
     shown = Array.from(session.query(JSON.stringify(filters), order));
     page = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1));
     render();
@@ -202,7 +251,18 @@ function render() {
     renderSummary(counts);
     renderFilters(counts);
     renderBatch();
-    renderList();
+    for (const button of el.views.querySelectorAll("[data-view]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.view === view));
+    }
+    el.grid.classList.toggle("hidden", view !== "grid");
+    el.tableWrap.classList.toggle("hidden", view !== "table");
+    if (view === "grid") {
+        el.pager.classList.add("hidden");
+        renderGrid();
+    } else {
+        renderList();
+    }
+    if (viewing !== null) renderViewer();
 }
 
 function renderSummary(counts) {
@@ -396,23 +456,7 @@ function row(record, kept) {
         selected.has(i) ? "is-selected" : "",
         focus === i ? "is-focus" : "",
     ].filter(Boolean);
-    const several = record.species.length > 1;
-    const speciesOf = (individual) =>
-        record.pairs.filter((p) => p.individual === individual).map((p) => p.species).filter(Boolean);
     const species = record.species.map((s) => chip("species", s, s)).join("");
-    const individuals = record.individuals
-        .map((ind) => {
-            const of = speciesOf(ind);
-            return chip("individual", ind, several && of.length ? `${ind} · ${of.join(", ")}` : ind);
-        })
-        .join("");
-    const stars = [1, 2, 3, 4, 5]
-        .map(
-            (r) =>
-                `<button type="button" class="rv-star${(record.rating ?? 0) >= r ? " is-on" : ""}" data-action="rate" data-value="${r}" aria-label="${escAttr(t("review", "rate", { n: r }))}">★</button>`,
-        )
-        .join("");
-    const rejected = record.rating === -1 ? `<span class="rv-rejected">${escHtml(t("review", "rating_rejected"))}</span>` : "";
     return `<tr data-i="${i}" class="${classes.join(" ")}">
         <td class="rv-col-select"><input type="checkbox" data-action="select"${selected.has(i) ? " checked" : ""} aria-label="${escAttr(record.name)}"></td>
         <td class="rv-time">${escHtml(record.datetime)}</td>
@@ -424,9 +468,20 @@ function row(record, kept) {
         </td>
         <td>${escHtml(record.deployment)}</td>
         <td class="rv-chips">${species}${adder(record, "species")}</td>
-        <td class="rv-chips">${individuals}${adder(record, "individual")}</td>
-        <td class="rv-rating">${stars}${rejected}</td>
+        <td class="rv-chips">${individualChips(record)}${adder(record, "individual")}</td>
+        <td class="rv-rating">${stars(record)}</td>
     </tr>`;
+}
+
+// On a file with several species, each individual says whose it is.
+function individualChips(record) {
+    const several = record.species.length > 1;
+    return record.individuals
+        .map((ind) => {
+            const of = record.pairs.filter((p) => p.individual === ind).map((p) => p.species).filter(Boolean);
+            return chip("individual", ind, several && of.length ? `${ind} · ${of.join(", ")}` : ind);
+        })
+        .join("");
 }
 
 function chip(field, value, label) {
@@ -467,6 +522,432 @@ function fmt(n) {
     return Number(n).toLocaleString();
 }
 
+// ---- media ----------------------------------------------------------------------
+
+function mediaPaths() {
+    return JSON.parse(session.media_paths_json());
+}
+
+// Paths spread across the table, for finding where they sit in the folder.
+function samplePaths(paths) {
+    const step = Math.max(1, Math.floor(paths.length / 8));
+    const picked = [];
+    for (let i = 0; i < paths.length && picked.length < 8; i += step) picked.push(paths[i]);
+    return picked;
+}
+
+async function chooseFolder() {
+    if (!window.showDirectoryPicker) {
+        openUploadPicker();
+        return;
+    }
+    // A second click while the dialog is up throws "already active".
+    if (pickerOpen) return;
+    pickerOpen = true;
+    try {
+        const handle = await window.showDirectoryPicker({ id: "caracal-media", mode: "read" });
+        link = { kind: "folder", handle, label: handle.name };
+        await linkFolder(handle);
+    } catch (error) {
+        if (error?.name === "AbortError" || /already active/i.test(error?.message || "")) return;
+        // Refused for lack of a user gesture: the upload picker is laxer.
+        if (error?.name === "SecurityError" || /user activation/i.test(error?.message || "")) {
+            openUploadPicker();
+            return;
+        }
+        showError(error.message || String(error));
+    } finally {
+        pickerOpen = false;
+    }
+}
+
+// The browser lists the whole folder before `change` fires and nothing can be
+// shown in between, so the warning goes up before the dialog opens.
+function openUploadPicker() {
+    mediaReport = { kind: "reading" };
+    renderMediaStatus();
+    el.folderInput.click();
+}
+
+async function linkFolder(handle) {
+    const paths = mediaPaths();
+    mediaReport = { kind: "linking", name: handle.name };
+    renderMediaStatus();
+    let aligned;
+    try {
+        aligned = await media.linkFolder(handle, samplePaths(paths), (progress) => {
+            mediaReport = { kind: "searching", name: handle.name, n: progress.candidates };
+            renderMediaStatus();
+        });
+    } catch {
+        media.forget();
+        mediaReport = { kind: "not_found", name: handle.name, example: paths[0] || "" };
+        afterLink();
+        return;
+    }
+    const prefix = aligned.prefix || [];
+    const label = [handle.name, ...prefix].join("/");
+    const { missing } = await media.check(paths);
+    mediaReport = {
+        kind: "linked",
+        name: label,
+        total: paths.length,
+        found: paths.length - missing.length,
+        missing,
+        ambiguous: 0,
+        shaky: aligned.hits < aligned.probes ? aligned : null,
+        tied: aligned.tiedWith ? { n: aligned.tiedWith.length, path: label } : null,
+    };
+    afterLink();
+}
+
+function linkUpload(files, label) {
+    const paths = mediaPaths();
+    const picked = files.map((file) => file.webkitRelativePath || file.name);
+    const matches = session.match_picked(JSON.stringify(picked));
+    const byPath = new Map();
+    const missing = [];
+    let ambiguous = 0;
+    matches.forEach((m, i) => {
+        if (m >= 0) byPath.set(paths[i], files[m]);
+        else if (m === -2) ambiguous++;
+        else missing.push(paths[i]);
+    });
+    media.linkFiles(byPath, label);
+    mediaReport = {
+        kind: "linked",
+        name: label,
+        total: paths.length,
+        found: byPath.size,
+        missing,
+        ambiguous,
+        shaky: null,
+        tied: null,
+    };
+    afterLink();
+}
+
+// A new table (or deployment level) keeps the folder already linked.
+async function relink() {
+    if (!link) return;
+    if (link.kind === "folder") await linkFolder(link.handle);
+    else linkUpload(link.files, link.label);
+}
+
+function afterLink() {
+    el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    renderMediaStatus();
+    clearViewerUrls();
+    render();
+}
+
+function renderMediaStatus() {
+    const r = mediaReport;
+    el.mediaStatus.classList.toggle("is-problem", !!r && (r.kind === "not_found" || (r.kind === "linked" && r.found < r.total)));
+    if (!r) {
+        el.mediaStatus.textContent = t("review", "media_none");
+        return;
+    }
+    if (r.kind !== "linked") {
+        el.mediaStatus.textContent = t("review", `media_${r.kind}`, r);
+        return;
+    }
+    let text = t("review", "media_linked", { name: r.name, found: fmt(r.found), total: fmt(r.total) });
+    if (r.missing.length) {
+        const example = r.missing[0].split(/[\\/]/).slice(-2).join("/");
+        text += t("review", "media_missing", { n: fmt(r.missing.length), example });
+    }
+    if (r.ambiguous) text += t("review", "media_ambiguous", { n: fmt(r.ambiguous) });
+    if (r.tied) text += " " + t("review", "media_tied", r.tied);
+    if (r.shaky) text += " " + t("review", "media_shaky", { hits: r.shaky.hits, probes: r.shaky.probes });
+    el.mediaStatus.textContent = text;
+    el.mediaStatus.title = r.missing.slice(0, 20).join("\n");
+}
+
+// ---- grid -----------------------------------------------------------------------
+
+function thumbWidth() {
+    const want = (grid?.tileWidth || TILE_MIN) * (window.devicePixelRatio || 1);
+    return THUMB_WIDTHS.find((w) => w >= want) ?? THUMB_WIDTHS[THUMB_WIDTHS.length - 1];
+}
+
+function renderGrid() {
+    if (!grid) {
+        grid = new VirtualGrid(el.grid, {
+            minTile: TILE_MIN,
+            gap: TILE_GAP,
+            meta: TILE_META,
+            prepare: prepareTiles,
+            render: tile,
+            onRange: wantThumbs,
+        });
+    }
+    if (scrollReset) {
+        scrollReset = false;
+        grid.setCount(shown.length);
+    } else if (grid.count !== shown.length) {
+        grid.setCount(shown.length, { keepScroll: true });
+    } else {
+        grid.update(true);
+    }
+}
+
+function prepareTiles(from, to) {
+    prepared = new Map();
+    const slice = Uint32Array.from(shown.slice(from, to));
+    const records = JSON.parse(session.records_json(slice));
+    const keeps = session.keeps(slice, JSON.stringify(filters));
+    records.forEach((record, k) => {
+        record.kept = keeps[k] === 1;
+        prepared.set(from + k, record);
+    });
+}
+
+function tile(pos) {
+    const record = prepared.get(pos);
+    if (!record) return "";
+    const i = record.index;
+    const classes = [
+        "rv-tile",
+        record.kept ? "" : "is-out",
+        selected.has(i) ? "is-selected" : "",
+        focus === i ? "is-focus" : "",
+    ].filter(Boolean);
+    const labels = [
+        record.species.join(", ") || t("review", "none_species"),
+        ...record.individuals,
+    ].join(" · ");
+    const when = record.datetime.slice(0, 16);
+    return `<div class="${classes.join(" ")}" data-pos="${pos}" data-i="${i}">
+        <div class="rv-thumb">${thumbHtml(record)}</div>
+        <div class="rv-tile-meta">
+            <div class="rv-tile-labels${record.species.length ? "" : " is-none"}" title="${escAttr(labels)}">${escHtml(labels)}</div>
+            <div class="rv-tile-sub">${escHtml([record.deployment, when].filter(Boolean).join(" · "))}${record.changed ? ` <span class="rv-tile-edited">${escHtml(t("review", "edited"))}</span>` : ""}</div>
+            <div class="rv-tile-stars">${stars(record)}</div>
+        </div>
+    </div>`;
+}
+
+function thumbHtml(record) {
+    const name = escHtml(record.name);
+    if (!media.linked()) return `<span class="rv-thumb-note">${name}</span>`;
+    const hit = media.cachedThumb(record.media, thumbWidth());
+    if (hit?.url) return `<img src="${hit.url}" alt="${name}" decoding="async">`;
+    if (hit?.error === "video") return `<span class="rv-thumb-note"><b>${escHtml(t("review", "video"))}</b>${name}</span>`;
+    if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", "thumb_missing"))}</b>${name}</span>`;
+    return `<span class="rv-thumb-note is-pending">${name}</span>`;
+}
+
+function wantThumbs([from, to], [aheadFrom, aheadTo]) {
+    if (!media.linked()) return;
+    const indices = shown.slice(from, aheadTo);
+    if (!indices.length) return;
+    const paths = JSON.parse(session.records_json(Uint32Array.from(indices))).map((r) => r.media);
+    void aheadFrom; // on screen first: `paths` is already in that order
+    media.want(paths, thumbWidth(), onThumb);
+}
+
+// A thumbnail arrived: redraw the picture of the tiles showing that file.
+function onThumb(path) {
+    if (view !== "grid") return;
+    for (const [pos, record] of prepared) {
+        if (record.media !== path) continue;
+        const box = grid.tileAt(pos)?.querySelector(".rv-thumb");
+        if (box) box.innerHTML = thumbHtml(record);
+    }
+}
+
+function stars(record) {
+    const rating = record.rating ?? 0;
+    const buttons = [1, 2, 3, 4, 5]
+        .map(
+            (r) =>
+                `<button type="button" class="rv-star${rating >= r ? " is-on" : ""}" data-action="rate" data-value="${r}" aria-label="${escAttr(t("review", "rate", { n: r }))}">★</button>`,
+        )
+        .join("");
+    const rejected = record.rating === -1 ? `<span class="rv-rejected">${escHtml(t("review", "rating_rejected"))}</span>` : "";
+    return buttons + rejected;
+}
+
+// Click: focus. Ctrl/Cmd-click: add or remove from the selection. Shift-click:
+// select the range from the last clicked file.
+function pickAt(pos, event) {
+    const i = shown[pos];
+    focus = i;
+    if (event.shiftKey && anchor !== null) {
+        const [a, b] = anchor < pos ? [anchor, pos] : [pos, anchor];
+        for (let p = a; p <= b; p++) selected.add(shown[p]);
+    } else if (event.ctrlKey || event.metaKey) {
+        if (selected.has(i)) selected.delete(i);
+        else selected.add(i);
+        anchor = pos;
+    } else {
+        anchor = pos;
+    }
+    render();
+}
+
+// ---- viewer ---------------------------------------------------------------------
+
+function openViewer(pos) {
+    if (pos < 0 || pos >= shown.length) return;
+    viewing = pos;
+    focus = shown[pos];
+    anchor = pos;
+    editor = null;
+    el.viewer.classList.remove("hidden");
+    document.documentElement.classList.add("rv-viewer-open");
+    renderViewer();
+    showViewerMedia();
+}
+
+/// Leaving the tab closes the viewer, which would otherwise keep the page from
+/// scrolling.
+export function leave() {
+    closeViewer();
+}
+
+function closeViewer() {
+    if (viewing === null) return;
+    viewing = null;
+    viewerToken++;
+    el.viewer.classList.add("hidden");
+    document.documentElement.classList.remove("rv-viewer-open");
+    el.viewerMedia.replaceChildren();
+    clearViewerUrls();
+    render();
+    if (view === "grid") grid?.reveal(shown.indexOf(focus));
+}
+
+function stepViewer(delta) {
+    if (viewing === null) return;
+    const next = Math.max(0, Math.min(shown.length - 1, viewing + delta));
+    if (next === viewing) return;
+    viewing = next;
+    focus = shown[next];
+    anchor = next;
+    editor = null;
+    renderViewer();
+    showViewerMedia();
+}
+
+function viewerRecord() {
+    return JSON.parse(session.records_json(Uint32Array.of(shown[viewing])))[0];
+}
+
+function renderViewer() {
+    if (viewing === null) return;
+    const record = viewerRecord();
+    const row = (label, value) =>
+        `<div class="rv-viewer-row"><span class="rv-viewer-label">${escHtml(label)}</span>${value}</div>`;
+    el.viewerSide.innerHTML = `
+        <div class="rv-viewer-head">
+            <span class="rv-viewer-pos">${escHtml(t("review", "viewer_pos", { n: fmt(viewing + 1), total: fmt(shown.length) }))}</span>
+            <span class="rv-viewer-nav">
+                <button type="button" class="secondary" data-action="prev"${viewing === 0 ? " disabled" : ""}>${escHtml(t("review", "viewer_prev"))}</button>
+                <button type="button" class="secondary" data-action="next"${viewing === shown.length - 1 ? " disabled" : ""}>${escHtml(t("review", "viewer_next"))}</button>
+                <button type="button" class="secondary" data-action="close">${escHtml(t("review", "viewer_close"))}</button>
+            </span>
+        </div>
+        <h3 class="rv-viewer-name">${escHtml(record.name)}${record.changed ? ` <span class="tag tag-accent">${escHtml(t("review", "edited"))}</span>` : ""}</h3>
+        <div class="rv-viewer-fields" data-i="${record.index}">
+            ${row(t("review", "col_rating"), `<span class="rv-rating">${stars(record)}</span>`)}
+            ${row(t("review", "col_species"), `<span class="rv-chips">${record.species.map((s) => chip("species", s, s)).join("")}${adder(record, "species")}</span>`)}
+            ${row(t("review", "col_individuals"), `<span class="rv-chips">${individualChips(record)}${adder(record, "individual")}</span>`)}
+            ${row(t("review", "col_time"), escHtml(record.datetime))}
+            ${row(t("review", "col_deployment"), escHtml(record.deployment))}
+            ${row(t("review", "folders"), escHtml(record.folder))}
+            ${row(t("review", "path"), `<span class="rv-path">${escHtml(record.media)}</span> <button type="button" class="link-button" data-action="copy">${escHtml(t("review", "copy_path"))}</button>`)}
+        </div>
+        <p class="rv-hint">${escHtml(t("review", "viewer_keys"))}</p>`;
+    if (editor) el.viewerSide.querySelector(".rv-add-input")?.focus();
+}
+
+async function showViewerMedia() {
+    const token = ++viewerToken;
+    const record = viewerRecord();
+    const note = (text, path = "") => {
+        const box = document.createElement("div");
+        box.className = "rv-viewer-note";
+        box.textContent = text;
+        if (path) {
+            const code = document.createElement("code");
+            code.textContent = path;
+            box.append(code);
+        }
+        el.viewerMedia.replaceChildren(box);
+    };
+    if (!media.linked()) {
+        note(t("review", "no_media"));
+        return;
+    }
+    if (record.video && !media.playable(record.media)) {
+        note(t("review", "cannot_play", { ext: record.name.split(".").pop().toUpperCase() }), record.media);
+        return;
+    }
+    let url;
+    try {
+        url = await viewerUrl(record.media);
+    } catch (error) {
+        if (token === viewerToken) note(t("review", "media_error", { error: error.message }), record.media);
+        return;
+    }
+    if (token !== viewerToken) return;
+    if (record.video) {
+        const video = document.createElement("video");
+        video.controls = true;
+        video.src = url;
+        video.addEventListener("error", () => {
+            if (token === viewerToken) note(t("review", "cannot_play", { ext: record.name.split(".").pop().toUpperCase() }), record.media);
+        });
+        el.viewerMedia.replaceChildren(video);
+    } else {
+        const img = document.createElement("img");
+        img.alt = record.name;
+        img.src = url;
+        el.viewerMedia.replaceChildren(img);
+    }
+    preloadNeighbours(token);
+}
+
+async function viewerUrl(path) {
+    let url = viewerUrls.get(path);
+    if (!url) {
+        url = URL.createObjectURL(await media.fileOf(path));
+        viewerUrls.set(path, url);
+    }
+    return url;
+}
+
+// The files either side are read and decoded ahead, so stepping is instant.
+// Only those three are kept.
+async function preloadNeighbours(token) {
+    const around = [viewing - 1, viewing + 1].filter((p) => p >= 0 && p < shown.length);
+    const records = JSON.parse(session.records_json(Uint32Array.from(around.map((p) => shown[p]))));
+    const keep = new Set([viewerRecord().media, ...records.map((r) => r.media)]);
+    for (const [path, url] of viewerUrls) {
+        if (!keep.has(path)) {
+            URL.revokeObjectURL(url);
+            viewerUrls.delete(path);
+        }
+    }
+    for (const record of records) {
+        if (token !== viewerToken || record.video) continue;
+        try {
+            const img = new Image();
+            img.src = await viewerUrl(record.media);
+            await img.decode();
+        } catch {
+            /* shown as an error when it is opened */
+        }
+    }
+}
+
+function clearViewerUrls() {
+    for (const url of viewerUrls.values()) URL.revokeObjectURL(url);
+    viewerUrls.clear();
+}
+
 // ---- edits --------------------------------------------------------------------
 
 function edit(change) {
@@ -502,7 +983,7 @@ function rate(indices, rating) {
 }
 
 function commitEditor() {
-    const box = el.list.querySelector(".rv-add-box");
+    const box = el.section.querySelector(".rv-add-box");
     const value = box?.querySelector(".rv-add-input")?.value.trim();
     const species = box?.querySelector(".rv-add-species")?.value;
     const { index, field } = editor;
@@ -635,44 +1116,84 @@ function wire() {
         }
         if (!tr) return;
         const i = Number(tr.dataset.i);
-        focus = i;
-        if (!control) {
-            renderList();
-            return;
-        }
-        const { action, value, field } = control.dataset;
-        if (action === "select") {
-            if (selected.has(i)) selected.delete(i);
-            else selected.add(i);
-            render();
-        } else if (action === "rate") {
-            const current = JSON.parse(session.records_json(Uint32Array.of(i)))[0].rating ?? 0;
-            rate([i], current === Number(value) ? 0 : Number(value));
-        } else if (action === "remove") {
-            const files = mediaOf([i]);
-            if (field === "species") edit({ op: "remove_species", files, species: value });
-            else edit({ op: "remove_individual", files, individual: value });
-        } else if (action === "add") {
-            editor = { index: i, field };
-            renderList();
+        if (control) {
+            focus = i;
+            recordAction(i, control);
+        } else {
+            pickAt(shown.indexOf(i), event);
         }
     });
-    el.list.addEventListener("keydown", (event) => {
+    el.list.addEventListener("dblclick", (event) => {
+        const tr = event.target.closest("tr[data-i]");
+        if (tr && !event.target.closest("[data-action], .rv-add-box")) openViewer(shown.indexOf(Number(tr.dataset.i)));
+    });
+    el.grid.addEventListener("click", (event) => {
+        const tile = event.target.closest(".rv-tile");
+        if (!tile) return;
+        const control = event.target.closest("[data-action]");
+        if (control) {
+            focus = Number(tile.dataset.i);
+            recordAction(focus, control);
+        } else {
+            pickAt(Number(tile.dataset.pos), event);
+        }
+    });
+    el.grid.addEventListener("dblclick", (event) => {
+        const tile = event.target.closest(".rv-tile");
+        if (tile && !event.target.closest("[data-action]")) openViewer(Number(tile.dataset.pos));
+    });
+    el.viewerSide.addEventListener("click", (event) => {
+        const control = event.target.closest("[data-action]");
+        if (!control) return;
+        const action = control.dataset.action;
+        if (action === "prev") stepViewer(-1);
+        else if (action === "next") stepViewer(1);
+        else if (action === "close") closeViewer();
+        else if (action === "copy") copyPath(control);
+        else recordAction(Number(el.viewerSide.querySelector("[data-i]").dataset.i), control);
+    });
+    el.section.addEventListener("keydown", (event) => {
         if (!event.target.classList.contains("rv-add-input")) return;
         if (event.key === "Enter") {
             event.preventDefault();
             commitEditor();
         } else if (event.key === "Escape") {
+            event.stopPropagation();
             editor = null;
-            renderList();
+            render();
         }
     });
-    el.list.addEventListener("focusout", (event) => {
+    el.section.addEventListener("focusout", (event) => {
         // Leaving the add box for its own species picker keeps it open.
         if (!editor || !event.target.closest(".rv-add-box")) return;
         if (event.relatedTarget?.closest?.(".rv-add-box")) return;
         editor = null;
-        renderList();
+        render();
+    });
+    el.mediaLink.addEventListener("click", chooseFolder);
+    el.folderInput.addEventListener("change", () => {
+        const files = [...(el.folderInput.files || [])];
+        el.folderInput.value = "";
+        if (!files.length) {
+            mediaReport = null;
+            renderMediaStatus();
+            return;
+        }
+        const label = (files[0].webkitRelativePath || files[0].name).split("/")[0];
+        link = { kind: "upload", files, label };
+        linkUpload(files, label);
+    });
+    el.views.addEventListener("click", (event) => {
+        const next = event.target.closest("[data-view]")?.dataset.view;
+        if (!next || next === view) return;
+        view = next;
+        try {
+            localStorage.setItem(VIEW_KEY, view);
+        } catch {
+            /* the choice just is not remembered */
+        }
+        scrollReset = true;
+        render();
     });
     el.pager.addEventListener("click", (event) => {
         const action = event.target.closest("[data-action]")?.dataset.action;
@@ -686,6 +1207,35 @@ function wire() {
     document.addEventListener("keydown", onKey);
 }
 
+// A control on a file, in a table row, a tile or the viewer.
+function recordAction(i, control) {
+    const { action, value, field } = control.dataset;
+    if (action === "select") {
+        if (selected.has(i)) selected.delete(i);
+        else selected.add(i);
+        render();
+    } else if (action === "rate") {
+        const current = JSON.parse(session.records_json(Uint32Array.of(i)))[0].rating ?? 0;
+        rate([i], current === Number(value) ? 0 : Number(value));
+    } else if (action === "remove") {
+        const files = mediaOf([i]);
+        if (field === "species") edit({ op: "remove_species", files, species: value });
+        else edit({ op: "remove_individual", files, individual: value });
+    } else if (action === "add") {
+        editor = { index: i, field };
+        render();
+    }
+}
+
+async function copyPath(button) {
+    try {
+        await navigator.clipboard.writeText(viewerRecord().media);
+        button.textContent = t("review", "copied");
+    } catch {
+        /* no clipboard here; the path is shown to select by hand */
+    }
+}
+
 function undo() {
     if (session.undo()) {
         note = null;
@@ -695,8 +1245,9 @@ function undo() {
     }
 }
 
-// 1–5 rate, 0 clears, ↑ ↓ move, Space selects, Ctrl+Z undoes; on the
-// selection when there is one, else the focused file.
+// Arrows move, Enter or Space opens the viewer, Esc closes it (or clears the
+// selection), 1–5 rate and 0 clears: on the selection when there is one, else
+// on the focused file. Ctrl+Z undoes.
 function onKey(event) {
     if (!session || el.section.classList.contains("hidden")) return;
     const tag = event.target.tagName;
@@ -707,23 +1258,47 @@ function onKey(event) {
         return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const targets = selected.size ? [...selected] : focus !== null ? [focus] : [];
-    if (/^[0-5]$/.test(event.key) && targets.length) {
+    const key = event.key;
+    if (viewing !== null) {
+        if (key === "Escape") closeViewer();
+        else if (key === "ArrowLeft") stepViewer(-1);
+        else if (key === "ArrowRight") stepViewer(1);
+        else if (/^[0-5]$/.test(key)) rate([shown[viewing]], Number(key));
+        else return;
         event.preventDefault();
-        rate(targets, Number(event.key));
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        const onPage = shown.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-        if (!onPage.length) return;
-        event.preventDefault();
-        const at = onPage.indexOf(focus);
-        const next = event.key === "ArrowDown" ? Math.min(onPage.length - 1, at + 1) : Math.max(0, at - 1);
-        focus = onPage[at < 0 ? 0 : next];
-        renderList();
-        el.list.querySelector("tr.is-focus")?.scrollIntoView({ block: "nearest" });
-    } else if (event.key === " " && focus !== null) {
-        event.preventDefault();
-        if (selected.has(focus)) selected.delete(focus);
-        else selected.add(focus);
-        render();
+        return;
     }
+    const targets = selected.size ? [...selected] : focus !== null ? [focus] : [];
+    if (/^[0-5]$/.test(key) && targets.length) {
+        event.preventDefault();
+        rate(targets, Number(key));
+        return;
+    }
+    if (key === "Escape" && selected.size) {
+        selected = new Set();
+        render();
+        return;
+    }
+    const pos = focus === null ? -1 : shown.indexOf(focus);
+    if ((key === "Enter" || key === " ") && pos >= 0) {
+        event.preventDefault();
+        openViewer(pos);
+        return;
+    }
+    const cols = view === "grid" ? grid?.cols || 1 : 1;
+    const step = {
+        ArrowDown: cols,
+        ArrowUp: -cols,
+        ArrowRight: view === "grid" ? 1 : 0,
+        ArrowLeft: view === "grid" ? -1 : 0,
+    }[key];
+    if (!step || !shown.length) return;
+    event.preventDefault();
+    const next = pos < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, pos + step));
+    focus = shown[next];
+    anchor = next;
+    if (view === "table") page = Math.floor(next / PAGE_SIZE);
+    render();
+    if (view === "grid") grid.reveal(next);
+    else el.list.querySelector("tr.is-focus")?.scrollIntoView({ block: "nearest" });
 }

@@ -25,6 +25,11 @@ the XMP files. A changed file is exported with all of its rows, and an edit
 `xmp write` cannot express (removing a file's last species) is refused. Edits
 are kept in the browser until exported.
 
+Link the folder that holds the table's photos and videos to see them in a
+thumbnail grid and a viewer. Any folder above them works: the table's paths are
+matched to it in the browser, and nothing is uploaded. Chrome and Edge read the
+folder on demand; other browsers read it whole when it is picked.
+
 It is built in Rust with [`polars`](https://pola.rs) and
 [`charton`](https://crates.io/crates/charton), compiled to WebAssembly via
 `wasm-bindgen`. The same browser bundle ships two ways:
@@ -86,4 +91,11 @@ cd review
 cargo test
 CARACAL_ROUNDTRIP_TABLE=/path/to/tags.csv SERVAL_BIN=serval \
   cargo test --test roundtrip -- --ignored
+```
+
+How a picked folder is aligned to the table's paths is tested in Node, against
+the shipped worker:
+
+```bash
+node web/test/folder-alignment.mjs
 ```
