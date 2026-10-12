@@ -25,9 +25,13 @@ pub struct SpeciesData {
 
 impl SpeciesData {
     pub fn from_csv_text(csv: &str) -> Result<Self> {
+        // Every column is read as text, as Serval reads `tags.csv`: inference
+        // turns a deployment or individual `001` into 1, and fails the read on
+        // a column that is numeric only in its first rows. Numeric columns
+        // (coordinates, camera_days) are cast where they are used.
         let frame = CsvReadOptions::default()
             .with_has_header(true)
-            .with_infer_schema_length(Some(256))
+            .with_infer_schema_length(Some(0))
             .into_reader_with_file_handle(Cursor::new(csv.as_bytes()))
             .finish()
             .context("failed to read CSV for species analysis")?;
@@ -515,6 +519,20 @@ dep1,赤狐,e3,34.5,101.2,30
 dep2,岩羊,e4,34.6,101.3,20
 dep3,赤狐,e5,34.7,101.4,25
 ";
+
+    #[test]
+    fn every_column_is_read_as_text() {
+        // Leading zeros survive, and text after the first rows of a numeric-
+        // looking column does not fail the read.
+        let mut csv = String::from("deployment,species,individual\n");
+        for row in 0..300 {
+            csv.push_str(&format!("00{},岩羊,{row}\n", row % 2 + 1));
+        }
+        csv.push_str("001,岩羊,SL-07\n");
+        let sd = SpeciesData::from_csv_text(&csv).unwrap();
+        assert_eq!(sd.row_count(), 301);
+        assert_eq!(sd.unique_strings("deployment").unwrap(), vec!["001".to_string(), "002".to_string()]);
+    }
 
     #[test]
     fn deployment_points_for_rai() {
