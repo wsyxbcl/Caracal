@@ -33,6 +33,12 @@ let active = 0;
 // Bumped whenever the source changes, so a decode still running for the old
 // folder is thrown away instead of filling the new folder's cache.
 let generation = 0;
+// What each thumbnail cost, for the benchmark (?bench).
+let timings = [];
+export const thumbTimings = () => timings;
+export const resetThumbTimings = () => {
+    timings = [];
+};
 
 export const linked = () => source !== null;
 export const sourceKind = () => source?.kind ?? null;
@@ -159,7 +165,10 @@ function pump() {
         active++;
         const asked = generation;
         ask(anyWorker(), { kind: "thumb", width: entry.width, ...request(entry.path) })
-            .then(({ blob }) => store(asked, key, { url: URL.createObjectURL(blob), bytes: blob.size }))
+            .then(({ blob, timing }) => {
+                timings.push(timing);
+                store(asked, key, { url: URL.createObjectURL(blob), bytes: blob.size });
+            })
             .catch((error) => store(asked, key, { error: error.message === "video" ? "video" : "missing" }))
             .finally(() => {
                 active--;
@@ -188,6 +197,17 @@ function store(asked, key, value) {
         cacheBytes -= old.bytes;
         cache.delete(oldKey);
     }
+}
+
+/// Drop every cached thumbnail but keep the source (for the benchmark, to time
+/// thumbnails from cold).
+export function clearThumbs() {
+    generation++;
+    queue = [];
+    waiting.clear();
+    for (const entry of cache.values()) if (entry.url) URL.revokeObjectURL(entry.url);
+    cache.clear();
+    cacheBytes = 0;
 }
 
 /// Drop the source, the queue and every cached thumbnail.

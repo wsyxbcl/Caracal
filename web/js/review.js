@@ -78,6 +78,7 @@ const viewerUrls = new Map(); // media path -> object URL, the viewer's file and
 let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
+let buildMs = null; // how long the last table took to read, for the benchmark
 
 function readView() {
     try {
@@ -108,6 +109,10 @@ export async function open(nextTable) {
     if (!wired) {
         wire();
         wired = true;
+        if (new URLSearchParams(location.search).has("bench")) {
+            const bench = await import("./review-bench.js");
+            bench.mount(el.section, benchInfo);
+        }
     }
     applyText();
     if (!nextTable) {
@@ -136,8 +141,10 @@ function build(edits) {
     focus = null;
     editor = null;
     note = null;
+    const t0 = performance.now();
     try {
         session = new ReviewSession(table.bytes, level ?? undefined);
+        buildMs = Math.round(performance.now() - t0);
     } catch (error) {
         showEmpty(message(error));
         showError(message(error));
@@ -520,6 +527,21 @@ function renderDatalists() {
 
 function fmt(n) {
     return Number(n).toLocaleString();
+}
+
+// What the benchmark reports about the open table and its media.
+function benchInfo() {
+    const r = mediaReport;
+    return {
+        files: session?.file_count() ?? 0,
+        rows: session?.row_count() ?? 0,
+        buildMs,
+        mediaFound: r?.kind === "linked" ? r.found : 0,
+        media:
+            r?.kind === "linked"
+                ? `${media.sourceKind() === "folder" ? "folder" : "upload"} "${r.name}", ${r.found} of ${r.total} found`
+                : "none linked",
+    };
 }
 
 // ---- media ----------------------------------------------------------------------
@@ -954,6 +976,7 @@ async function showViewerMedia() {
             box.append(code);
         }
         el.viewerMedia.replaceChildren(box);
+        el.viewerMedia.dataset.name = record.name;
     };
     if (!media.linked()) {
         note(t("review", "no_media"));
@@ -979,11 +1002,13 @@ async function showViewerMedia() {
             if (token === viewerToken) note(t("review", "cannot_play", { ext: record.name.split(".").pop().toUpperCase() }), record.media);
         });
         el.viewerMedia.replaceChildren(video);
+        el.viewerMedia.dataset.name = record.name;
     } else {
         const img = document.createElement("img");
         img.alt = record.name;
         img.src = url;
         el.viewerMedia.replaceChildren(img);
+        el.viewerMedia.dataset.name = record.name;
     }
     preloadNeighbours(token);
 }

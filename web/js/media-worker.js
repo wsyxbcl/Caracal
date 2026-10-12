@@ -345,8 +345,14 @@ self.onmessage = async (event) => {
       return;
     }
     if (kind === "thumb") {
-      const blob = await thumbnail(await sourceFile(event.data), event.data.width);
-      self.postMessage({ id, ok: true, blob });
+      // Timed in two parts for the benchmark: finding the file under the
+      // folder, then reading and decoding it.
+      const t0 = performance.now();
+      const file = await sourceFile(event.data);
+      const t1 = performance.now();
+      const blob = await thumbnail(file, event.data.width);
+      const timing = { findMs: t1 - t0, decodeMs: performance.now() - t1, bytes: file.size, video: VIDEO_RE.test(file.name) };
+      self.postMessage({ id, ok: true, blob, timing });
       return;
     }
     if (kind === "file") {
