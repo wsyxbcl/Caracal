@@ -1056,17 +1056,20 @@ fn build_hour_heatmap(
 }
 
 fn infer_media_type_from_path(path: &str) -> String {
-    let trimmed = path.strip_suffix(".xmp").unwrap_or(path);
+    let lowered = path.to_ascii_lowercase();
+    let trimmed = lowered.strip_suffix(".xmp").unwrap_or(&lowered);
     let extension = trimmed
         .rsplit_once('.')
         .map(|(_, ext)| ext)
         .unwrap_or("unknown");
 
-    match extension.to_ascii_lowercase().as_str() {
+    // Same mapping as Serval's `schema.rs`.
+    match extension {
         "jpg" | "jpeg" => "image/jpeg".to_string(),
         "png" => "image/png".to_string(),
         "mp4" => "video/mp4".to_string(),
         "mov" => "video/quicktime".to_string(),
+        "avi" => "video/x-msvideo".to_string(),
         other => other.to_string(),
     }
 }
@@ -1323,7 +1326,6 @@ mod tests {
         assert_eq!(data.default_deployment(), "explicit");
     }
 
-
     #[test]
     fn offset_is_ignored_not_applied() {
         // Camera time is local (Serval's rule): the written clock time stands.
@@ -1370,4 +1372,12 @@ mod tests {
         assert_eq!(data.default_deployment(), "dep1");
     }
 
+    #[test]
+    fn media_type_from_path_ignores_case_and_knows_avi() {
+        assert_eq!(infer_media_type_from_path("d/IMG_0001.JPG.XMP"), "image/jpeg");
+        assert_eq!(infer_media_type_from_path("d/IMG_0001.jpg.xmp"), "image/jpeg");
+        assert_eq!(infer_media_type_from_path("d/CLIP.AVI"), "video/x-msvideo");
+        assert_eq!(infer_media_type_from_path("d/clip.mov.Xmp"), "video/quicktime");
+        assert_eq!(media_family("", "d/CLIP.AVI.XMP"), "video");
+    }
 }
