@@ -32,11 +32,14 @@ fn main() {
     let narrowed = records.query(&one, Order::Time).len();
     let _ = records.counts(&one);
     let filtered = t3.elapsed();
+    let t5 = Instant::now();
+    let _ = (records.values(false), records.values(true));
+    let values = t5.elapsed();
     let t4 = Instant::now();
     let out = records.export(&Scope::All);
     let exported = t4.elapsed();
     println!(
-        "{rows} rows -> {} files | parse {:?}, records {:?} | query {:?}, counts {:?}, '{top}' query+counts {:?} ({narrowed}) | export {:?} ({} B) | deployments {} {:?}",
-        kept.len(), parsed, built - parsed, queried, counted, filtered, exported, out.len(), counts.deployments.len(), records.deployment_source.level
+        "{rows} rows -> {} files | parse {:?}, records {:?} | query {:?}, counts {:?}, '{top}' query+counts {:?} ({narrowed}) | values {:?} | export {:?} ({} B) | deployments {} {:?}",
+        kept.len(), parsed, built - parsed, queried, counted, filtered, values, exported, out.len(), counts.deployments.len(), records.deployment_source.level
     );
 }

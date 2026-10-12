@@ -195,7 +195,7 @@ impl Records {
             updates.push((i, next));
         }
         for (i, next) in updates {
-            self.all[i].current = next;
+            self.all[i].set_current(next);
         }
         Ok(())
     }
@@ -213,7 +213,7 @@ impl Records {
     /// (the table changed) are dropped. Returns how many were dropped.
     pub fn replay(&mut self, edits: &[Edit], history: &mut History) -> usize {
         for record in &mut self.all {
-            record.current = record.original.clone();
+            record.set_current(record.original.clone());
         }
         history.edits.clear();
         let mut dropped = 0;

@@ -2,6 +2,7 @@
 //! `browse/records.rs`), with filters and faceted counts: each facet's values
 //! are counted under every filter except its own.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -70,11 +71,19 @@ pub struct Record {
     pub rows: Vec<usize>,
     pub original: Labels,
     pub current: Labels,
+    /// Whether `current` differs from `original`, kept by `set_current`
+    /// because filters and counts ask it for every file.
+    is_changed: bool,
 }
 
 impl Record {
     pub fn changed(&self) -> bool {
-        !self.current.same_as(&self.original)
+        self.is_changed
+    }
+
+    pub fn set_current(&mut self, labels: Labels) {
+        self.is_changed = !labels.same_as(&self.original);
+        self.current = labels;
     }
 }
 
@@ -132,6 +141,10 @@ pub struct Records {
     /// For each table row, its record.
     pub row_record: Vec<usize>,
     pub deployment_source: DeploymentSource,
+    /// Every file in each `Order`, sorted once: time, deployment and name do
+    /// not change with edits, and re-sorting on every filter change is the
+    /// slowest part of a query.
+    orders: [OnceCell<Vec<usize>>; 3],
 }
 
 /// Serval's reading of a rating cell: a whole number from -1 to 5 ("3.0" is 3).
@@ -182,6 +195,7 @@ impl Records {
                     rows: Vec::new(),
                     original: Labels { pairs: Vec::new(), rating: None },
                     current: Labels { pairs: Vec::new(), rating: None },
+                    is_changed: false,
                 });
                 all.len() - 1
             });
@@ -213,7 +227,7 @@ impl Records {
             if record.original.pairs.len() > 1 {
                 record.original.pairs.retain(|pair| !(pair.species.is_empty() && pair.individual.is_empty()));
             }
-            record.current = record.original.clone();
+            record.set_current(record.original.clone());
         }
 
         let deployment_source = if columns.deployment.is_some() {
@@ -264,7 +278,7 @@ impl Records {
             record.folder = folder;
         }
 
-        Ok(Records { table, columns, all, row_record, deployment_source })
+        Ok(Records { table, columns, all, row_record, deployment_source, orders: Default::default() })
     }
 
     pub fn changed_count(&self) -> usize {
@@ -288,22 +302,30 @@ impl Records {
     /// The records the filters keep, in `order`.
     pub fn query(&self, filters: &Filters, order: Order) -> Vec<usize> {
         let query = Query::new(filters);
-        let mut kept: Vec<usize> = (0..self.all.len()).filter(|&i| query.keeps(&self.all[i], None)).collect();
-        let by_time = |a: &Record, b: &Record| a.datetime.cmp(&b.datetime).then_with(|| a.media.cmp(&b.media));
-        match order {
-            Order::Time => kept.sort_by(|&a, &b| by_time(&self.all[a], &self.all[b])),
-            Order::Deployment => kept.sort_by(|&a, &b| {
-                natural(&self.all[a].deployment, &self.all[b].deployment).then_with(|| by_time(&self.all[a], &self.all[b]))
-            }),
-            Order::Name => kept.sort_by(|&a, &b| {
-                natural(&self.all[a].name, &self.all[b].name).then_with(|| self.all[a].media.cmp(&self.all[b].media))
-            }),
-        }
-        kept
+        self.sorted(order).iter().copied().filter(|&i| query.keeps(&self.all[i])).collect()
+    }
+
+    fn sorted(&self, order: Order) -> &[usize] {
+        self.orders[order as usize].get_or_init(|| {
+            let mut all: Vec<usize> = (0..self.all.len()).collect();
+            let by_time = |a: &Record, b: &Record| a.datetime.cmp(&b.datetime).then_with(|| a.media.cmp(&b.media));
+            let records = &self.all;
+            match order {
+                Order::Time => all.sort_by(|&a, &b| by_time(&records[a], &records[b])),
+                Order::Deployment => all.sort_by(|&a, &b| {
+                    natural(&records[a].deployment, &records[b].deployment)
+                        .then_with(|| by_time(&records[a], &records[b]))
+                }),
+                Order::Name => all.sort_by(|&a, &b| {
+                    natural(&records[a].name, &records[b].name).then_with(|| records[a].media.cmp(&records[b].media))
+                }),
+            }
+            all
+        })
     }
 
     pub fn keeps(&self, index: usize, filters: &Filters) -> bool {
-        Query::new(filters).keeps(&self.all[index], None)
+        Query::new(filters).keeps(&self.all[index])
     }
 
     pub fn counts(&self, filters: &Filters) -> Counts {
@@ -315,35 +337,37 @@ impl Records {
         let mut counts = Counts::default();
         for record in &self.all {
             let labels = &record.current;
-            if query.keeps(record, None) {
+            let (names, ids) = (labels.species(), labels.individuals());
+            let passes = query.passes(record, &names, &ids);
+            // A facet counts a file that passes every filter but its own.
+            let counted = |facet: Facet| passes.iter().enumerate().all(|(i, &ok)| ok || i == facet as usize);
+            if passes.iter().all(|&ok| ok) {
                 counts.total += 1;
                 counts.changed += record.changed() as usize;
             }
-            if query.keeps(record, Some(Facet::Species)) {
-                let values = labels.species();
-                if values.is_empty() {
+            if counted(Facet::Species) {
+                if names.is_empty() {
                     *species.entry("").or_default() += 1;
                 }
-                for value in values {
+                for &value in &names {
                     *species.entry(value).or_default() += 1;
                 }
             }
-            if query.keeps(record, Some(Facet::Individual)) {
-                let values = labels.individuals();
-                if values.is_empty() {
+            if counted(Facet::Individual) {
+                if ids.is_empty() {
                     *individuals.entry("").or_default() += 1;
                 }
-                for value in values {
+                for &value in &ids {
                     *individuals.entry(value).or_default() += 1;
                 }
             }
-            if query.keeps(record, Some(Facet::Rating)) {
+            if counted(Facet::Rating) {
                 counts.ratings[(rating_bucket(labels.rating) + 1) as usize] += 1;
             }
-            if query.keeps(record, Some(Facet::Deployment)) {
+            if counted(Facet::Deployment) {
                 *deployments.entry(&record.deployment).or_default() += 1;
             }
-            if query.keeps(record, Some(Facet::Folder)) {
+            if counted(Facet::Folder) {
                 *folders.entry(&record.folder).or_default() += 1;
             }
         }
@@ -395,6 +419,7 @@ pub enum Order {
     Name,
 }
 
+/// The faceted filters, in the order of `Query::passes`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Facet {
     Species,
@@ -424,27 +449,29 @@ impl<'a> Query<'a> {
         }
     }
 
-    fn keeps(&self, record: &Record, skip: Option<Facet>) -> bool {
+    fn keeps(&self, record: &Record) -> bool {
         let labels = &record.current;
-        let any_of = |wanted: &HashSet<&str>, values: Vec<&str>| {
+        self.passes(record, &labels.species(), &labels.individuals()).iter().all(|&ok| ok)
+    }
+
+    /// Whether the record passes each filter: the five facets (in `Facet`
+    /// order), then the date range, then "changed only".
+    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 7] {
+        let any_of = |wanted: &HashSet<&str>, values: &[&str]| {
             wanted.is_empty()
                 || (values.is_empty() && wanted.contains(""))
                 || values.iter().any(|value| wanted.contains(value))
         };
         let filters = self.filters;
-        (skip == Some(Facet::Species) || any_of(&self.species, labels.species()))
-            && (skip == Some(Facet::Individual) || any_of(&self.individuals, labels.individuals()))
-            && (skip == Some(Facet::Rating)
-                || filters.ratings.is_empty()
-                || filters.ratings.contains(&rating_bucket(labels.rating)))
-            && (skip == Some(Facet::Deployment)
-                || self.deployments.is_empty()
-                || self.deployments.contains(record.deployment.as_str()))
-            && (skip == Some(Facet::Folder)
-                || self.folders.is_empty()
-                || self.folders.contains(record.folder.as_str()))
-            && in_range(&record.datetime, &filters.from, &filters.to)
-            && (!filters.changed || record.changed())
+        [
+            any_of(&self.species, species),
+            any_of(&self.individuals, individuals),
+            filters.ratings.is_empty() || filters.ratings.contains(&rating_bucket(record.current.rating)),
+            self.deployments.is_empty() || self.deployments.contains(record.deployment.as_str()),
+            self.folders.is_empty() || self.folders.contains(record.folder.as_str()),
+            in_range(&record.datetime, &filters.from, &filters.to),
+            !filters.changed || record.changed(),
+        ]
     }
 }
 
