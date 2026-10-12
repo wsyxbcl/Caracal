@@ -4,6 +4,7 @@
 import { mountSvg } from "./chart-frame.js";
 import { showError } from "./errors.js";
 import { t } from "./i18n.js";
+import { setMode, showMode } from "./modes.js";
 import { state } from "./state.js";
 import {
     chartTheme,
@@ -117,7 +118,7 @@ export const spEl = {
     tableSearch: document.getElementById("species-table-search"),
     tableExport: document.getElementById("species-table-export"),
 };
-const TIME_SECTIONS = [
+export const TIME_SECTIONS = [
     "time-scope",
     "controls-panel",
     "section-overview",
@@ -158,25 +159,20 @@ function restoreFullExplorer() {
     }
 }
 
-function setMode(mode) {
-    const species = mode === "species";
-    spEl.timeTab.classList.toggle("is-active", !species);
-    spEl.speciesTab.classList.toggle("is-active", species);
-    // Leaving a per-species view: go back to the full dataset.
+// Entering either mode from its tab leaves a per-species view: go back to
+// the full dataset.
+export function enterTime() {
     restoreFullExplorer();
     selectedSpecies = null;
-    TIME_SECTIONS.forEach((id) =>
-        document
-            .getElementById(id)
-            .classList.toggle("hidden", species),
-    );
-    spEl.section.classList.toggle("hidden", !species);
-    syncHeaderNav(species);
-    if (species) {
-        renderSpecies();
-    } else {
-        enterTimeMode();
-    }
+    syncHeaderNav(false);
+    enterTimeMode();
+}
+
+export function enterSpecies() {
+    restoreFullExplorer();
+    selectedSpecies = null;
+    syncHeaderNav(true);
+    renderSpecies();
 }
 
 export const inSpeciesMode = () =>
@@ -442,10 +438,6 @@ function renderChips(
 }
 
 function wireSpeciesControls() {
-    spEl.timeTab.addEventListener("click", () => setMode("time"));
-    spEl.speciesTab.addEventListener("click", () => {
-        if (!spEl.speciesTab.disabled) setMode("species");
-    });
     spEl.project.addEventListener("change", () => {
         speciesState.project = spEl.project.value;
         loadProjectFilters();
@@ -893,12 +885,7 @@ function openSpeciesTime() {
     selectedSpecies = name;
     // Show this species' time-analysis views; mark the Time tab active so the
     // Species tab is the clear way back (no separate banner needed).
-    spEl.timeTab.classList.add("is-active");
-    spEl.speciesTab.classList.remove("is-active");
-    spEl.section.classList.add("hidden");
-    TIME_SECTIONS.forEach((id) =>
-        document.getElementById(id).classList.remove("hidden"),
-    );
+    showMode("time");
     // This view is already scoped to one species — no collection scope.
     timeScopeSection.classList.add("hidden");
     syncHeaderNav(false); // showing this species' time views → time nav

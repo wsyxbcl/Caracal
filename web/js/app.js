@@ -15,13 +15,17 @@ import {
     setLang,
     t,
 } from "./i18n.js";
+import { registerMode } from "./modes.js";
 import {
     applySpeciesText,
+    enterSpecies,
+    enterTime,
     initSpeciesMode,
     inSpeciesMode,
     navLinks,
     renderSpecies,
     spEl,
+    TIME_SECTIONS,
     timeChartsRenderable,
     updateOpenTimeButton,
 } from "./species.js";
@@ -625,6 +629,17 @@ langSelect.addEventListener("change", async () => {
             error && error.message ? error.message : String(error),
         );
     }
+});
+
+registerMode("time", {
+    tab: spEl.timeTab,
+    sections: TIME_SECTIONS,
+    enter: enterTime,
+});
+registerMode("species", {
+    tab: spEl.speciesTab,
+    sections: ["section-species"],
+    enter: enterSpecies,
 });
 
 try {

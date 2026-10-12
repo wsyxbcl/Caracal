@@ -17,6 +17,7 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/js/chart-frame.js", JS, include_bytes!("../web/js/chart-frame.js")),
     ("/js/errors.js", JS, include_bytes!("../web/js/errors.js")),
     ("/js/i18n.js", JS, include_bytes!("../web/js/i18n.js")),
+    ("/js/modes.js", JS, include_bytes!("../web/js/modes.js")),
     ("/js/species.js", JS, include_bytes!("../web/js/species.js")),
     ("/js/state.js", JS, include_bytes!("../web/js/state.js")),
     ("/js/time.js", JS, include_bytes!("../web/js/time.js")),
