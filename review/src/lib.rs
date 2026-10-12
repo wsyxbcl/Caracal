@@ -4,6 +4,7 @@
 #[path = "../../src/deploy_path.rs"]
 mod deploy_path;
 pub mod edit;
+pub mod media_path;
 pub mod records;
 pub mod table;
 #[cfg(target_arch = "wasm32")]

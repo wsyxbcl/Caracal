@@ -134,6 +134,28 @@ impl ReviewSession {
         Ok(self.records.replay(&edits, &mut self.history))
     }
 
+    /// Every file's media path, in record order, as a JSON array.
+    pub fn media_paths_json(&self) -> String {
+        json(&self.records.all.iter().map(|r| r.media.as_str()).collect::<Vec<_>>())
+    }
+
+    /// Match every file's media path to the files of a folder upload (their
+    /// `webkitRelativePath`s, as a JSON array). Returns, per file in record
+    /// order, the picked index, -1 when no file has its name, or -2 when
+    /// several tie and none is chosen.
+    pub fn match_picked(&self, picked_json: &str) -> Result<Vec<i32>, JsValue> {
+        let picked: Vec<String> = serde_json::from_str(picked_json).map_err(to_js)?;
+        let paths: Vec<&str> = self.records.all.iter().map(|r| r.media.as_str()).collect();
+        Ok(crate::media_path::match_paths(&paths, &picked)
+            .into_iter()
+            .map(|m| match m {
+                crate::media_path::PathMatch::Matched { picked } => picked as i32,
+                crate::media_path::PathMatch::Unmatched => -1,
+                crate::media_path::PathMatch::Ambiguous => -2,
+            })
+            .collect())
+    }
+
     /// The table to save: `{"scope":"all"}`, `{"scope":"changed"}` or
     /// `{"scope":"some","files":[indices]}`. UTF-8 with BOM.
     pub fn export(&self, scope_json: &str) -> Result<Vec<u8>, JsValue> {
