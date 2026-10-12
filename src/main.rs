@@ -1,4 +1,5 @@
 mod data;
+mod deploy_path;
 mod render;
 mod report;
 mod species;

@@ -1,5 +1,7 @@
 #[path = "../../src/data.rs"]
 mod data;
+#[path = "../../src/deploy_path.rs"]
+mod deploy_path;
 #[path = "../../src/render.rs"]
 mod render;
 #[path = "../../src/species.rs"]
