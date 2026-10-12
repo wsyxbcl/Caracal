@@ -693,6 +693,7 @@ function renderGrid() {
 }
 
 function prepareTiles(from, to) {
+    stopHover(); // its tile is about to be replaced
     prepared = new Map();
     const slice = Uint32Array.from(shown.slice(from, to));
     const records = JSON.parse(session.records_json(slice));
@@ -732,7 +733,10 @@ function thumbHtml(record) {
     const name = escHtml(record.name);
     if (!media.linked()) return `<span class="rv-thumb-note">${name}</span>`;
     const hit = media.cachedThumb(record.media, thumbWidth());
-    if (hit?.url) return `<img src="${hit.url}" alt="${name}" decoding="async">`;
+    if (hit?.url) {
+        const badge = record.video ? `<span class="rv-thumb-badge">${escHtml(t("review", "video"))}</span>` : "";
+        return `<img src="${hit.url}" alt="${name}" decoding="async">${badge}`;
+    }
     if (hit?.error === "video") return `<span class="rv-thumb-note"><b>${escHtml(t("review", "video"))}</b>${name}</span>`;
     if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", "thumb_missing"))}</b>${name}</span>`;
     return `<span class="rv-thumb-note is-pending">${name}</span>`;
@@ -752,6 +756,7 @@ function onThumb(path) {
     if (view !== "grid") return;
     for (const [pos, record] of prepared) {
         if (record.media !== path) continue;
+        if (hover?.video && hover.tile === grid.tileAt(pos)) continue; // playing
         const box = grid.tileAt(pos)?.querySelector(".rv-thumb");
         if (box) box.innerHTML = thumbHtml(record);
     }
@@ -810,10 +815,60 @@ function renderItems() {
     if (viewing !== null) renderViewer();
 }
 
+// ---- hover to play --------------------------------------------------------------
+
+// Resting the pointer on a video tile plays it in place, muted and looping.
+// One at a time, and only after a moment, so sweeping across the grid does not
+// start a read and a decode for every tile passed over.
+const HOVER_DELAY = 300;
+let hover = null; // { tile, timer, url, video }
+
+function hoverTile(tile) {
+    if (hover?.tile === tile) return;
+    stopHover();
+    if (!tile || !media.linked() || viewing !== null) return;
+    const record = prepared.get(Number(tile.dataset.pos));
+    if (!record?.video || !media.playable(record.media)) return;
+    hover = { tile, timer: setTimeout(() => startHover(record), HOVER_DELAY) };
+}
+
+async function startHover(record) {
+    const current = hover;
+    let url;
+    try {
+        url = URL.createObjectURL(await media.fileOf(record.media));
+    } catch {
+        return; // missing: the tile already says so
+    }
+    if (hover !== current) {
+        URL.revokeObjectURL(url);
+        return;
+    }
+    const video = document.createElement("video");
+    video.className = "rv-thumb-video";
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.src = url;
+    current.url = url;
+    current.video = video;
+    current.tile.querySelector(".rv-thumb")?.append(video);
+    video.play().catch(() => {}); // a codec it cannot play: the frame stays
+}
+
+function stopHover() {
+    if (!hover) return;
+    clearTimeout(hover.timer);
+    hover.video?.remove();
+    if (hover.url) URL.revokeObjectURL(hover.url);
+    hover = null;
+}
+
 // ---- viewer ---------------------------------------------------------------------
 
 function openViewer(pos) {
     if (pos < 0 || pos >= shown.length) return;
+    stopHover();
     viewing = pos;
     focus = shown[pos];
     anchor = pos;
@@ -1161,6 +1216,8 @@ function wire() {
             pickAt(Number(tile.dataset.pos), event);
         }
     });
+    el.grid.addEventListener("pointerover", (event) => hoverTile(event.target.closest(".rv-tile")));
+    el.grid.addEventListener("pointerleave", stopHover);
     el.grid.addEventListener("dblclick", (event) => {
         const tile = event.target.closest(".rv-tile");
         if (tile && !event.target.closest("[data-action]")) openViewer(Number(tile.dataset.pos));

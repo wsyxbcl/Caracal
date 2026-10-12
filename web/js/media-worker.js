@@ -260,16 +260,35 @@ const THUMB_QUALITY = 0.8;
 const VIDEO_RE = /\.(mp4|mov|avi|m4v|mkv)$/i;
 
 async function thumbnail(file, width) {
-  if (VIDEO_RE.test(file.name)) throw new Error("video");
-  const bitmap = await createImageBitmap(file, {
-    imageOrientation: "from-image",
-    resizeWidth: width,
-    resizeQuality: "medium",
-  });
+  const bitmap = VIDEO_RE.test(file.name)
+    ? await videoFrame(file, width)
+    : await createImageBitmap(file, {
+        imageOrientation: "from-image",
+        resizeWidth: width,
+        resizeQuality: "medium",
+      });
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   canvas.getContext("2d").drawImage(bitmap, 0, 0);
   bitmap.close();
   return canvas.convertToBlob({ type: THUMB_TYPE, quality: THUMB_QUALITY });
+}
+
+// A video's tile shows its first frame, decoded with WebCodecs from only the
+// samples needed to reach it (video-frames.js, loaded on the first video).
+// AVI cannot be demuxed here and WebCodecs needs a secure context: those keep
+// the plain "video" label, as does any clip that fails to decode.
+async function videoFrame(file, width) {
+  let bitmap = null;
+  try {
+    const { extractFrames, DEMUXABLE } = await import("./video-frames.js");
+    if (DEMUXABLE.test(file.name)) {
+      await extractFrames(file, [0], async (_number, frame) => {
+        bitmap = await createImageBitmap(frame, { resizeWidth: width, resizeQuality: "medium" });
+      });
+    }
+  } catch { /* labelled instead */ }
+  if (!bitmap) throw new Error("video");
+  return bitmap;
 }
 
 // ---- Which files are there --------------------------------------------------

@@ -26,9 +26,13 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/js/state.js", JS, include_bytes!("../web/js/state.js")),
     ("/js/time.js", JS, include_bytes!("../web/js/time.js")),
     ("/js/util.js", JS, include_bytes!("../web/js/util.js")),
+    ("/js/video-frames.js", JS, include_bytes!("../web/js/video-frames.js")),
     ("/trap_info_export.js", JS, include_bytes!("../web/trap_info_export.js")),
     ("/vendor/leaflet.css", "text/css; charset=utf-8", include_bytes!("../web/vendor/leaflet.css")),
     ("/vendor/leaflet.js", JS, include_bytes!("../web/vendor/leaflet.js")),
+    ("/vendor/mp4box.all.mjs", JS, include_bytes!("../web/vendor/mp4box.all.mjs")),
+    ("/vendor/rolldown-runtime-w6R9maHv.mjs", JS, include_bytes!("../web/vendor/rolldown-runtime-w6R9maHv.mjs")),
+    ("/vendor/styp-9TIZZDLN.mjs", JS, include_bytes!("../web/vendor/styp-9TIZZDLN.mjs")),
     ("/pkg/serval_charton_web.js", JS, include_bytes!("../web/pkg/serval_charton_web.js")),
     ("/pkg-review/caracal_review.js", JS, include_bytes!("../web/pkg-review/caracal_review.js")),
     (
@@ -254,7 +258,7 @@ mod tests {
             assert_eq!(response.status_code, 200, "{path} is not served");
             let dir = &path[..path.rfind('/').unwrap() + 1];
             let text = String::from_utf8_lossy(&response.body).into_owned();
-            if path.ends_with(".html") || path.ends_with(".js") && !path.starts_with("/vendor/") {
+            if path.ends_with(".html") || (path.ends_with(".js") || path.ends_with(".mjs")) && !path.starts_with("/vendor/leaflet") {
                 for reference in relative_references(&text) {
                     pending.push(resolve(dir, &reference));
                 }
@@ -265,6 +269,7 @@ mod tests {
         assert_eq!(route("/pkg/serval_charton_web_bg.wasm").status_code, 200);
         assert_eq!(route("/pkg-review/caracal_review_bg.wasm").status_code, 200);
         assert!(seen.contains(&"/js/review.js".to_string()));
+        assert!(seen.contains(&"/vendor/styp-9TIZZDLN.mjs".to_string()));
         assert!(seen.contains(&"/js/species.js".to_string()));
         assert!(seen.contains(&"/vendor/leaflet.js".to_string()));
     }
