@@ -752,8 +752,11 @@ fn parse_datetime_text(raw: &str, row_number: usize, column_name: &str) -> Resul
         bail!("missing {column_name} at row {row_number}");
     }
 
+    // Camera time is local: an offset, when present, is ignored rather than
+    // applied, as Serval does. Converting to UTC would move a 10:46+08:00
+    // capture to 02:46 and into the wrong hour of the hour-of-day heatmap.
     if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
-        return Ok(parsed.naive_utc());
+        return Ok(parsed.naive_local());
     }
 
     for format in [
@@ -775,7 +778,7 @@ fn parse_datetime_text(raw: &str, row_number: usize, column_name: &str) -> Resul
         "%Y/%m/%dT%H:%M:%S%.f%:z",
     ] {
         if let Ok(parsed) = DateTime::parse_from_str(value, format) {
-            return Ok(parsed.naive_utc());
+            return Ok(parsed.naive_local());
         }
     }
 
@@ -1384,4 +1387,28 @@ mod tests {
         assert!(!data.deployment_source.from_path);
         assert_eq!(data.default_deployment(), "explicit");
     }
+
+    #[test]
+    fn offset_is_ignored_not_applied() {
+        // Camera time is local (Serval's rule): the written clock time stands.
+        let expected = NaiveDate::from_ymd_opt(2024, 5, 15)
+            .unwrap()
+            .and_hms_opt(10, 46, 46)
+            .unwrap();
+        for raw in [
+            "2024-05-15T10:46:46+08:00",
+            "2024-05-15T10:46:46Z",
+            "2024-05-15 10:46:46+08:00",
+            "2024/05/15 10:46:46-05:00",
+            "2024-05-15 10:46:46",
+        ] {
+            assert_eq!(parse_datetime_text(raw, 2, "datetime").unwrap(), expected, "{raw}");
+        }
+
+        let csv = "path,deployment,datetime\n\
+            a.jpg,dep,2024-05-15T10:46:46+08:00\n";
+        let data = PreparedData::from_csv_text(csv, None).expect("parse csv");
+        assert_eq!(data.min_timestamp, expected);
+    }
+
 }
