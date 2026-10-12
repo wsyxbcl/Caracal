@@ -23,6 +23,7 @@ export function mount(section, getInfo) {
     box.innerHTML = `
         <div class="rv-bench-bar">
             <button type="button" id="rv-bench-run">Run benchmark</button>
+            <button type="button" class="secondary" id="rv-bench-manual">Measure my scrolling (10 s)</button>
             <button type="button" class="secondary" id="rv-bench-copy" disabled>Copy results</button>
             <span id="rv-bench-status">Open a table (and link its media folder) first. Takes about a minute; leave the window alone while it runs.</span>
         </div>
@@ -45,6 +46,36 @@ export function mount(section, getInfo) {
         } finally {
             button.disabled = false;
         }
+    });
+    // The automatic run scrolls from script; a mouse wheel scrolls the way
+    // people do, which software rendering can treat differently. This records
+    // the frames while the person scrolls the grid by hand.
+    box.querySelector("#rv-bench-manual").addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        const grid = document.querySelector("#review-grid");
+        let scrolled = 0;
+        const count = () => scrolled++;
+        grid.addEventListener("scroll", count, { passive: true });
+        status.textContent = "Scroll the grid with the mouse wheel now, up and down, for 10 seconds…";
+        const times = [];
+        const t0 = performance.now();
+        await new Promise((resolve) => {
+            const step = (now) => {
+                times.push(now);
+                if (now - t0 < 10000) requestAnimationFrame(step);
+                else resolve();
+            };
+            requestAnimationFrame(step);
+        });
+        grid.removeEventListener("scroll", count);
+        const stats = frameStats(times);
+        const line = `Scrolling by hand: ${stats.frames} frames, median ${stats.medianMs} ms, p95 ${stats.p95Ms} ms, max ${stats.maxMs} ms, ${stats.over50ms} over 50 ms (${scrolled} scroll events)`;
+        out.textContent = `${line}\n${out.textContent}`;
+        out.classList.remove("hidden");
+        copy.disabled = false;
+        status.textContent = scrolled ? "Done. Copy the results and send them over." : "No scrolling was seen; scroll inside the grid while it measures.";
+        button.disabled = false;
     });
     copy.addEventListener("click", async () => {
         try {
@@ -80,12 +111,15 @@ async function run(say) {
 
     say("Filter clicks…");
     // The work a click does, and the time until it is on screen (which rounds
-    // up to whole frames).
+    // up to whole frames), on the first filter that offers a choice.
     result.filterMs = [];
     result.filterToScreenMs = [];
-    for (let k = 0; k < 5; k++) {
+    result.filterFacet = ["species", "deployments", "folders", "ratings"].find(
+        (facet) => document.querySelectorAll(`#review-filters input[data-facet="${facet}"]`).length > 1,
+    );
+    for (let k = 0; k < 5 && result.filterFacet; k++) {
         for (const pass of [0, 1]) {
-            const box = document.querySelectorAll('#review-filters input[data-facet="species"]')[k];
+            const box = document.querySelectorAll(`#review-filters input[data-facet="${result.filterFacet}"]`)[k];
             if (!box) break;
             const t = performance.now();
             box.click();
@@ -128,7 +162,7 @@ async function run(say) {
     await painted();
     result.viewerMs = await viewer();
 
-    result.thumbnails = thumbSummary(media.thumbTimings());
+    result.thumbnails = { ...thumbSummary(media.thumbTimings()), ...media.decodersInFlight() };
     observer?.disconnect();
     result.longTasks = { count: longTasks.length, totalMs: Math.round(longTasks.reduce((a, b) => a + b, 0)), maxMs: Math.round(Math.max(0, ...longTasks)) };
     return result;
@@ -266,10 +300,13 @@ function summary(r) {
         `Browser: ${m.userAgent}`,
         `Table: ${t.files.toLocaleString()} files (${t.rows.toLocaleString()} rows), read in ${t.buildMs} ms`,
         `Media: ${t.media}`,
-        `Filter click: work median ${med(r.filterMs)} ms, max ${Math.max(...r.filterMs)} ms; on screen median ${med(r.filterToScreenMs)} ms`,
+        r.filterMs.length
+            ? `Filter click (${r.filterFacet}): work median ${med(r.filterMs)} ms, max ${Math.max(...r.filterMs)} ms; on screen median ${med(r.filterToScreenMs)} ms`
+            : "Filter click: no filter offers a choice in this table",
     ];
     if (r.screenFillMs) lines.push(`A screen of thumbnails: ${r.screenFillMs.map((x) => (x === null ? "over 30 s" : `${(x / 1000).toFixed(2)} s`)).join(", ")}`);
     const th = r.thumbnails;
+    lines.push(`Decoders: ${th.workers} workers × ${th.perWorker} in flight`);
     if (th.images) lines.push(`Thumbnail (worker): find ${th.images.findMedianMs} ms, read+decode median ${th.images.decodeMedianMs} ms, p95 ${th.images.decodeP95Ms} ms (${th.images.count} images, ~${th.images.medianMB} MB each)`);
     if (th.videos) lines.push(`Video frame (worker): read+decode median ${th.videos.decodeMedianMs} ms, p95 ${th.videos.decodeP95Ms} ms (${th.videos.count} videos)`);
     const s = (x) => `${x.frames} frames, median ${x.medianMs} ms, p95 ${x.p95Ms} ms, max ${x.maxMs} ms, ${x.over50ms} over 50 ms`;

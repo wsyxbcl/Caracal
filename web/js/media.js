@@ -17,8 +17,14 @@ export const playable = (path) => PLAYABLE_RE.test(path);
 // Sized from the device, as RocksBeGone does: deviceMemory is in GB and
 // reported coarsely (Chrome caps it at 8).
 const CACHE_BYTES = Math.max(48, Math.min(256, (navigator.deviceMemory || 4) * 24)) * 1024 * 1024;
-const WORKERS = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) >> 1));
+// ?bench&workers=N overrides the pool size, to compare on one machine.
+const WORKERS = (() => {
+    const asked = Number(new URLSearchParams(location.search).get("workers"));
+    if (asked >= 1 && asked <= 16) return Math.floor(asked);
+    return Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) >> 1));
+})();
 const PER_WORKER = 2; // decodes in flight per worker
+export const decodersInFlight = () => ({ workers: WORKERS, perWorker: PER_WORKER });
 
 let source = null; // { kind: "folder" | "upload", label, files?: Map(path -> File) }
 let workers = [];
