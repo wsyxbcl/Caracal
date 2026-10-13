@@ -177,7 +177,7 @@ function updateSourceControls() {
         reloadNote.classList.remove("hidden");
     }
     linkNote.classList.toggle("hidden", !incoming.table);
-    if (incoming.table) linkNote.textContent = t("static", "link_table", { name: incoming.table });
+    if (incoming.table) linkNote.textContent = linkNoteText();
     if (lastSourceLabel) {
         currentSourceLabel.textContent = t(
             "static",
@@ -442,6 +442,11 @@ async function reloadCurrentSource() {
 
     clearError();
 
+    if (lastSource.kind === "bridge") {
+        await openFromBridge(lastSource.base, lastSource.path, lastPathIndex);
+        return;
+    }
+
     if (lastSource.kind === "file-handle") {
         const file = await lastSource.handle.getFile();
         await loadTable(
@@ -473,7 +478,7 @@ async function loadTable(file, source, pathIndex = -1) {
     currentTable = { bytes, name: file.name, text: csvText, source, pathIndex };
     spEl.switch.classList.remove("hidden");
     const wanted = incoming.mode;
-    incoming = { mode: null, table: null };
+    incoming = { mode: null, table: null, source: null };
     updateSourceControls();
     if (currentMode() === "review") {
         // Whether the table has species is known once the charts are built;
@@ -675,7 +680,7 @@ langSelect.addEventListener("change", async () => {
 // in either of them, or on first entry if the table was opened in Review.
 async function enterAnalysis(id) {
     reviewModule?.leave();
-    setHash("");
+    setHash(linkHash(id));
     if (currentTable && analysisTable !== currentTable) {
         showMode("time");
         try {
@@ -698,7 +703,7 @@ async function enterAnalysis(id) {
 }
 
 async function enterReview() {
-    setHash("#review");
+    setHash(linkHash("review"));
     for (const link of Object.values(navLinks)) {
         link.hidden = link !== navLinks.upload;
     }
@@ -710,24 +715,99 @@ async function enterReview() {
     }
 }
 
-// A link from Waxbill: `#review`, or `#<time|species|review>&table=<file
-// name>`. A page cannot be handed a local file, so the link only names the
-// table (Waxbill copies its full path to the clipboard); the page says which
-// file to open and goes to that mode once it is open. The fragment never
-// reaches the server.
+// A link from Waxbill: `#review`, or `#<time|species|review>&table=<path>`,
+// and with Waxbill's bridge on, `&source=http://127.0.0.1:<port>/<token>/`
+// (Waxbill's caracal-bridge.md). A page cannot open a local file from its
+// path, so without a source the path only says which file to open; with one,
+// the table and its media are read from Waxbill. The fragment never reaches
+// the server.
 function readLink() {
     const [mode, ...params] = location.hash.replace(/^#/, "").split("&");
-    let table = null;
+    const values = {};
     for (const param of params) {
         const at = param.indexOf("=");
-        if (at < 0 || param.slice(0, at) !== "table") continue;
+        if (at < 0) continue;
+        const key = param.slice(0, at);
+        if (key !== "table" && key !== "source") continue;
         try {
-            table = decodeURIComponent(param.slice(at + 1));
+            values[key] = decodeURIComponent(param.slice(at + 1));
         } catch {
-            table = param.slice(at + 1);
+            values[key] = param.slice(at + 1);
         }
     }
-    return { mode: ["time", "species", "review"].includes(mode) ? mode : null, table: table || null };
+    return {
+        mode: ["time", "species", "review"].includes(mode) ? mode : null,
+        table: values.table || null,
+        source: bridgeBase(values.source),
+        bridge: null, // "reading" or "failed" while a source is tried
+    };
+}
+
+// Only Waxbill on this computer is read from: a link cannot point the page at
+// another server.
+function bridgeBase(text) {
+    try {
+        const url = new URL(text);
+        const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+        if (url.protocol !== "http:" || !local || url.search || url.hash) return null;
+        return url.href.endsWith("/") ? url.href : `${url.href}/`;
+    } catch {
+        return null;
+    }
+}
+
+// The file name and the folder of a full path (either separator); an older
+// Waxbill sends the name alone.
+function splitTablePath(path) {
+    const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    return { name: path.slice(cut + 1), folder: cut > 0 ? path.slice(0, cut) : "" };
+}
+
+function linkNoteText() {
+    const { name, folder } = splitTablePath(incoming.table);
+    if (incoming.bridge === "reading") return t("static", "link_bridge_reading", { name });
+    const open = t("static", folder ? "link_table" : "link_table_name", { name, folder });
+    return incoming.bridge === "failed" ? `${t("static", "link_bridge_failed")} ${open}` : open;
+}
+
+// The table Waxbill serves: `info` first, so the browser's one question about
+// reaching this computer comes with the note above on screen.
+async function openFromBridge(base, hint, pathIndex = -1) {
+    const ask = async (what) => {
+        const response = await fetch(base + what, { cache: "no-store" });
+        if (!response.ok) throw new Error(`${what}: ${response.status}`);
+        return response;
+    };
+    let file;
+    try {
+        const info = await (await ask("info")).json();
+        if (info.bridge !== 1) throw new Error("not a Waxbill bridge");
+        const path = info.table || hint || "";
+        const bytes = await (await ask("table")).arrayBuffer();
+        file = new File([bytes], splitTablePath(path).name || "table.csv", { type: "text/csv" });
+        hint = path;
+    } catch {
+        // Waxbill has closed, or the browser was not allowed to reach it.
+        if (incoming.source === base) {
+            incoming.bridge = "failed";
+            updateSourceControls();
+        } else {
+            showErrorKey("bridge_lost");
+        }
+        return;
+    }
+    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint }, pathIndex);
+}
+
+// The link's table and source stay in the address while their table is open
+// (or still being tried), so reloading the page reads it from Waxbill again.
+function linkHash(mode) {
+    const from = currentTable?.source?.kind === "bridge"
+        ? { table: currentTable.source.path, source: currentTable.source.base }
+        : incoming;
+    if (!from.source) return mode === "review" ? "#review" : "";
+    const table = from.table ? `&table=${encodeURIComponent(from.table)}` : "";
+    return `#${mode}${table}&source=${encodeURIComponent(from.source)}`;
 }
 
 // `#review` opens the page in Review, so a link (Waxbill's) can land there.
@@ -760,6 +840,7 @@ registerMode("review", {
 
 try {
     applyLanguage();
+    if (incoming.source) incoming.bridge = "reading";
     if (incoming.mode === "review") {
         spEl.switch.classList.remove("hidden");
         updateSourceControls();
@@ -767,6 +848,7 @@ try {
     } else {
         await ensureCharton();
     }
+    if (incoming.source) await openFromBridge(incoming.source, incoming.table);
 } catch (error) {
     showError(
         error && error.message ? error.message : String(error),

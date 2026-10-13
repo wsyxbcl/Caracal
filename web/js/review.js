@@ -125,6 +125,10 @@ export async function open(nextTable) {
     if (nextTable !== table) {
         table = nextTable;
         level = null;
+        // A table Waxbill serves comes with its media; another table does not
+        // keep them.
+        if (table.source?.kind === "bridge") link = { kind: "remote", base: table.source.base, label: "Waxbill" };
+        else if (link?.kind === "remote") link = null;
         build([]);
     }
     render();
@@ -547,7 +551,7 @@ function benchInfo() {
         linkMs: r?.ms ?? null, // a folder: finding the table's root in it, then checking every file
         media:
             r?.kind === "linked"
-                ? `${media.sourceKind() === "folder" ? "folder" : "upload"} "${r.name}", ${r.found} of ${r.total} found`
+                ? `${media.sourceKind()} "${r.name}", ${r.found ?? "?"} of ${r.total} found`
                 : "none linked",
     };
 }
@@ -674,10 +678,34 @@ function linkUpload(files, label) {
     afterLink();
 }
 
+// Media from Waxbill on this computer. Waxbill may say which files are
+// missing; if it cannot, each missing file shows on its own tile.
+async function linkRemote(base) {
+    const mine = ++linking;
+    const paths = mediaPaths();
+    media.linkRemote(base, "Waxbill", () => {
+        if (mine !== linking) return;
+        mediaReport = { kind: "bridge_lost" };
+        renderMediaStatus();
+    });
+    mediaReport = { kind: "linked", remote: true, name: "Waxbill", total: paths.length, found: null, missing: [], ambiguous: 0, shaky: null, tied: null };
+    afterLink();
+    let missing = null;
+    try {
+        ({ missing } = await media.check(paths));
+    } catch {
+        /* unreachable: the tiles say so */
+    }
+    if (mine !== linking || !missing || mediaReport.kind !== "linked") return;
+    mediaReport = { ...mediaReport, found: paths.length - missing.length, missing };
+    renderMediaStatus();
+}
+
 // A new table (or deployment level) keeps the folder already linked.
 async function relink() {
     if (!link) return recallFolder();
-    if (link.kind === "folder") await linkFolder(link.handle);
+    if (link.kind === "remote") await linkRemote(link.base);
+    else if (link.kind === "folder") await linkFolder(link.handle);
     else linkUpload(link.files, link.label);
 }
 
@@ -735,7 +763,7 @@ function afterLink() {
 
 function renderMediaStatus() {
     const r = mediaReport;
-    el.mediaStatus.classList.toggle("is-problem", !!r && (r.kind === "not_found" || (r.kind === "linked" && r.found < r.total)));
+    el.mediaStatus.classList.toggle("is-problem", !!r && (r.kind === "not_found" || r.kind === "bridge_lost" || (r.kind === "linked" && r.found !== null && r.found < r.total)));
     if (!r) {
         el.mediaStatus.textContent = t("review", "media_none");
         return;
@@ -744,7 +772,11 @@ function renderMediaStatus() {
         el.mediaStatus.textContent = t("review", `media_${r.kind}`, r);
         return;
     }
-    let text = t("review", "media_linked", { name: r.name, found: fmt(r.found), total: fmt(r.total) });
+    let text = r.remote
+        ? r.found === null
+            ? t("review", "media_bridge", { total: fmt(r.total) })
+            : t("review", "media_bridge_count", { found: fmt(r.found), total: fmt(r.total) })
+        : t("review", "media_linked", { name: r.name, found: fmt(r.found), total: fmt(r.total) });
     if (r.missing.length) {
         const example = r.missing[0].split(/[\\/]/).slice(-2).join("/");
         text += t("review", "media_missing", { n: fmt(r.missing.length), example });
@@ -830,7 +862,7 @@ function thumbHtml(record) {
         return `<img src="${hit.url}" alt="${name}" decoding="async">${badge}`;
     }
     if (hit?.error === "video") return `<span class="rv-thumb-note"><b>${escHtml(t("review", "video"))}</b>${name}</span>`;
-    if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", hit.error === "ambiguous" ? "thumb_ambiguous" : "thumb_missing"))}</b>${name}</span>`;
+    if (hit?.error) return `<span class="rv-thumb-note is-missing"><b>${escHtml(t("review", `thumb_${hit.error}`))}</b>${name}</span>`;
     return `<span class="rv-thumb-note is-pending">${name}</span>`;
 }
 
@@ -928,7 +960,8 @@ async function startHover(record) {
     const current = hover;
     let url;
     try {
-        url = URL.createObjectURL(await media.fileOf(record.media));
+        // Waxbill's clip plays from its URL, read as it plays.
+        url = media.urlOf(record.media) ?? URL.createObjectURL(await media.fileOf(record.media));
     } catch {
         return; // missing: the tile already says so
     }
@@ -1058,11 +1091,12 @@ async function showViewerMedia() {
     }
     let url;
     try {
-        url = await viewerUrl(record.media);
+        url = await viewerUrl(record.media, record.video);
     } catch (error) {
         if (token !== viewerToken) return;
         if (error.message === "ambiguous") note(t("review", "media_ambiguous_file"), record.media);
-        else if (error.message === "missing") note(t("review", "media_missing_file"), record.media);
+        else if (error.message === "missing") note(t("review", media.sourceKind() === "remote" ? "media_bridge_missing_file" : "media_missing_file"), record.media);
+        else if (error.message === "unreachable") note(t("review", "media_bridge_lost"), record.media);
         else note(t("review", "media_error", { error: error.message }), record.media);
         return;
     }
@@ -1086,9 +1120,15 @@ async function showViewerMedia() {
     preloadNeighbours(token);
 }
 
-async function viewerUrl(path) {
+async function viewerUrl(path, video = false) {
     let url = viewerUrls.get(path);
-    if (!url) {
+    if (!url && video && media.urlOf(path)) {
+        // From Waxbill a clip streams from its URL, so seeking reads only what
+        // is shown; asking for its first byte says whether it is there.
+        await media.probe(path);
+        url = media.urlOf(path);
+        viewerUrls.set(path, url);
+    } else if (!url) {
         url = URL.createObjectURL(await media.fileOf(path));
         viewerUrls.set(path, url);
     }

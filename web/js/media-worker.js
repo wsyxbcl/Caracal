@@ -249,7 +249,54 @@ function done(best, probes, tiedWith = null) {
 }
 
 async function sourceFile(data) {
-  return data.file || await resolveFile(data.path);
+  if (data.file) return data.file;
+  if (data.url) return remoteFile(data.url, data.name);
+  return resolveFile(data.path);
+}
+
+// ---- Files from Waxbill -------------------------------------------------------
+// A photo is read whole. A video is read in the ranges video-frames.js asks
+// for (the bridge answers range requests), so its first frame costs a few
+// hundred kilobytes, not the whole clip.
+async function get(url, init) {
+  let response;
+  try {
+    response = await fetch(url, { cache: "no-store", ...init });
+  } catch {
+    throw new Error("unreachable"); // Waxbill closed, or this worker may not reach it
+  }
+  if (response.status === 404) throw new Error("missing");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response;
+}
+
+async function remoteFile(url, path) {
+  const name = path.split(/[\\/]/).pop();
+  if (!VIDEO_RE.test(name)) return new File([await (await get(url)).blob()], name);
+  const head = await get(url, { headers: { Range: "bytes=0-0" } });
+  const size = Number(head.headers.get("Content-Range")?.split("/")[1]);
+  await head.arrayBuffer();
+  if (!(size >= 0)) return new File([await (await get(url)).blob()], name);
+  return new RangeFile(url, name, size);
+}
+
+// Just enough of a File for video-frames.js: name, size, slice().arrayBuffer().
+class RangeFile {
+  constructor(url, name, size, start = 0, end = size) {
+    Object.assign(this, { url, name, size: end - start, start, end });
+  }
+  slice(a = 0, b = this.size) {
+    const from = this.start + Math.max(0, a);
+    const to = Math.min(this.end, this.start + b);
+    return new RangeFile(this.url, this.name, this.size, from, Math.max(from, to));
+  }
+  async arrayBuffer() {
+    if (this.end <= this.start) return new ArrayBuffer(0);
+    const response = await get(this.url, { headers: { Range: `bytes=${this.start}-${this.end - 1}` } });
+    const buffer = await response.arrayBuffer();
+    // A server that ignored the range sent the whole file.
+    return response.status === 206 ? buffer : buffer.slice(this.start, this.end);
+  }
 }
 
 // ---- Thumbnails ------------------------------------------------------------

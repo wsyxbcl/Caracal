@@ -1,8 +1,8 @@
-// Where the Review tab gets its media. One interface over two sources: a
+// Where the Review tab gets its media. One interface over three sources: a
 // picked folder (File System Access, Chromium), whose paths a worker resolves
-// on demand, or a folder upload (other browsers), whose files were matched to
-// the table up front. A third source (Waxbill serving the files locally) would
-// be one more implementation of `fileOf`.
+// on demand; a folder upload (other browsers), whose files were matched to the
+// table up front; or Waxbill on this computer, which serves the files its
+// table lists (Waxbill's caracal-bridge.md).
 //
 // Thumbnails are decoded in a small pool of workers, only for what the grid
 // asks for, newest request first, and kept in an LRU of object URLs bounded by
@@ -26,7 +26,7 @@ const WORKERS = (() => {
 const PER_WORKER = 2; // decodes in flight per worker
 export const decodersInFlight = () => ({ workers: WORKERS, perWorker: PER_WORKER });
 
-let source = null; // { kind: "folder" | "upload", label, files?: Map(path -> File) }
+let source = null; // { kind: "folder" | "upload" | "remote", label, files?: Map(path -> File), base? }
 let workers = [];
 let nextId = 1;
 const replies = new Map(); // request id -> { resolve, reject, progress }
@@ -105,6 +105,46 @@ export function linkFiles(files, label, ambiguous = new Set()) {
     source = { kind: "upload", label, files, ambiguous };
 }
 
+/// Use Waxbill's bridge at `base`. `onLost` is called when Waxbill stops
+/// answering (it has closed).
+export function linkRemote(base, label, onLost) {
+    forget();
+    startWorkers();
+    source = { kind: "remote", label, base, viaPage: false, onLost, lost: false };
+}
+
+/// Where Waxbill serves `path`, or null for the other sources. A <video> can
+/// play from it directly: the bridge answers range requests, so only what is
+/// watched is read.
+export function urlOf(path) {
+    return source?.kind === "remote" ? `${source.base}media?path=${encodeURIComponent(path)}` : null;
+}
+
+// A file from Waxbill, read by the page.
+async function fetchRemote(path, init = {}) {
+    const from = source;
+    let response;
+    try {
+        response = await fetch(urlOf(path), { cache: "no-store", ...init });
+    } catch {
+        if (from === source && !from.lost) {
+            from.lost = true;
+            from.onLost?.();
+        }
+        throw new Error("unreachable");
+    }
+    if (response.status === 404) throw new Error("missing");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response;
+}
+
+/// Whether Waxbill has `path`, without reading it (for a video, which plays
+/// from its URL and so says nothing when it is missing).
+export async function probe(path) {
+    if (source?.kind !== "remote") return;
+    await fetchRemote(path, { headers: { Range: "bytes=0-0" } });
+}
+
 // Why an upload has no file for `path`.
 const absence = (path) => (source.ambiguous.has(path) ? "ambiguous" : "missing");
 
@@ -114,11 +154,34 @@ export async function check(paths) {
         const missing = paths.filter((p) => !source.files.has(p));
         return { checked: paths.length, missing };
     }
+    if (source?.kind === "remote") {
+        // Waxbill checks its own disk; one that cannot says nothing, and each
+        // missing file shows on its own tile instead.
+        const response = await fetch(`${source.base}missing`, { cache: "no-store" });
+        if (!response.ok) return { checked: 0, missing: null };
+        const listed = new Set((await response.json()).missing || []);
+        return { checked: paths.length, missing: paths.filter((p) => listed.has(p)) };
+    }
     return ask(workers[0], { kind: "check", paths });
 }
 
-function request(path) {
-    return source.kind === "upload" ? { file: source.files.get(path) ?? null } : { path };
+// A thumbnail from a worker. Waxbill's files are fetched by the worker itself,
+// unless the browser lets only the page reach this computer: then the page
+// fetches them and hands the worker the bytes.
+async function askThumb(path, width) {
+    if (source.kind === "upload") return ask(anyWorker(), { kind: "thumb", width, file: source.files.get(path) ?? null });
+    if (source.kind !== "remote") return ask(anyWorker(), { kind: "thumb", width, path });
+    const from = source;
+    if (!from.viaPage) {
+        try {
+            return await ask(anyWorker(), { kind: "thumb", width, url: urlOf(path), name: path });
+        } catch (error) {
+            if (error.message !== "unreachable") throw error;
+        }
+    }
+    const file = await fileOf(path);
+    from.viaPage = true;
+    return ask(anyWorker(), { kind: "thumb", width, file });
 }
 
 /// The media file itself, for the viewer.
@@ -128,6 +191,10 @@ export async function fileOf(path) {
         const file = source.files.get(path);
         if (!file) throw new Error(absence(path));
         return file;
+    }
+    if (source.kind === "remote") {
+        const blob = await (await fetchRemote(path)).blob();
+        return new File([blob], path.split(/[\\/]/).pop(), { type: blob.type });
     }
     return (await ask(anyWorker(), { kind: "file", path })).file;
 }
@@ -185,12 +252,15 @@ function pump() {
         entry.started = true;
         active++;
         const asked = generation;
-        ask(anyWorker(), { kind: "thumb", width: entry.width, ...request(entry.path) })
+        askThumb(entry.path, entry.width)
             .then(({ blob, timing }) => {
                 timings.push(timing);
                 store(asked, key, { url: URL.createObjectURL(blob), bytes: blob.size });
             })
-            .catch((error) => store(asked, key, { error: error.message === "video" ? "video" : "missing" }))
+            .catch((error) => {
+                const why = ["video", "unreachable"].includes(error.message) ? error.message : "missing";
+                store(asked, key, { error: why });
+            })
             .finally(() => {
                 active--;
                 // Only the request this decode served: after a reset the same

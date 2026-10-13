@@ -86,8 +86,12 @@ const I18N = {
                 "Currently only [serval tags.csv](https://github.com/wsyxbcl/Serval/blob/master/docs/tags_csv_schema.md) is supported, usually produced by `serval observe -x` or `serval xmp init --info`. [Camtrap DP](https://camtrap-dp.tdwg.org/) support is planned.",
             reload_unsupported:
                 "This browser re-opens the file picker on Reload (no one-click reload from disk).",
-            link_table:
-                "Open “{name}”: its full path is on the clipboard, so paste it into the file dialog's name box.",
+            link_table: "Open “{name}”, from {folder}.",
+            link_table_name: "Open “{name}”.",
+            link_bridge_reading:
+                "Reading “{name}” from Waxbill on this computer… If the browser asks whether this site may reach devices on your local network, allow it.",
+            link_bridge_failed:
+                "Could not read the table from Waxbill: Waxbill may have closed, or the browser was not allowed to reach this computer.",
         },
         bucket: {
             day: "day",
@@ -98,6 +102,7 @@ const I18N = {
             no_svg: "Chart rendering returned no SVG.",
             wasm_not_ready: "WASM runtime is not ready yet.",
             not_utf8: "This table is not UTF-8 text. If Excel saved it, save it again as \"CSV UTF-8\".",
+            bridge_lost: "Could not read the table from Waxbill again: it may have closed. Open the table from Waxbill once more, or open the file by hand.",
             reload_without_source:
                 "Load a CSV before trying to reload it.",
             export_without_data:
@@ -212,6 +217,11 @@ const I18N = {
             media_shaky: "Only {hits} of {probes} sample files were found under it; if pictures stay blank, pick a different folder.",
             thumb_missing: "not found",
             thumb_ambiguous: "several match",
+            thumb_unreachable: "Waxbill closed",
+            media_bridge: "Media from Waxbill on this computer: {total} files",
+            media_bridge_count: "Media from Waxbill on this computer: {found} of {total} files found",
+            media_bridge_lost: "Waxbill no longer answers, so media cannot be shown. Open the table from Waxbill again, or link a media folder.",
+            media_bridge_missing_file: "Waxbill did not find this file. It is expected at:",
             media_missing_file: "This file is not in the linked folder. It is expected at:",
             media_ambiguous_file: "Several files in the linked folder end in this path, so none is shown rather than the wrong one. Link the folder that holds it more directly. It is expected at:",
             no_media: "Link a media folder to see this file.",
@@ -351,8 +361,11 @@ const I18N = {
                 "目前仅支持 [serval tags.csv](https://github.com/wsyxbcl/Serval/blob/master/docs/tags_csv_schema.md)，通常由 `serval observe -x` 或 `serval xmp init --info` 初始化 xmp 时生成。后续将支持 [Camtrap DP](https://camtrap-dp.tdwg.org/)。",
             reload_unsupported:
                 "本浏览器点击“重新加载”会再次打开文件选择框（不支持从磁盘一键重新加载）。",
-            link_table:
-                "请打开“{name}”：完整路径已复制到剪贴板，在选择文件对话框的文件名一栏粘贴即可。",
+            link_table: "请打开“{name}”，位于 {folder}。",
+            link_table_name: "请打开“{name}”。",
+            link_bridge_reading:
+                "正在从本机的 Waxbill 读取“{name}”……如果浏览器询问是否允许本网站访问本地网络设备，请选择允许。",
+            link_bridge_failed: "无法从 Waxbill 读取表格：Waxbill 可能已关闭，或浏览器未获准访问本机。",
         },
         bucket: {
             day: "天",
@@ -363,6 +376,7 @@ const I18N = {
             no_svg: "图表渲染后未返回 SVG。",
             wasm_not_ready: "WASM 运行时尚未就绪。",
             not_utf8: "这张表不是 UTF-8 编码。如果是 Excel 保存的，请另存为“CSV UTF-8”。",
+            bridge_lost: "无法再次从 Waxbill 读取表格：Waxbill 可能已关闭。请从 Waxbill 重新打开，或手动打开文件。",
             reload_without_source: "请先加载 CSV，再执行重新加载。",
             export_without_data:
                 "请先加载 CSV，再导出 trap_info 模板。",
@@ -474,6 +488,11 @@ const I18N = {
             media_shaky: "{probes} 个样本文件中只找到 {hits} 个；如果图片一直空白，请换一个文件夹。",
             thumb_missing: "未找到",
             thumb_ambiguous: "多个匹配",
+            thumb_unreachable: "Waxbill 已关闭",
+            media_bridge: "媒体来自本机的 Waxbill：共 {total} 个文件",
+            media_bridge_count: "媒体来自本机的 Waxbill：{total} 个文件中找到 {found} 个",
+            media_bridge_lost: "Waxbill 已无响应，无法显示媒体。请从 Waxbill 重新打开表格，或关联媒体文件夹。",
+            media_bridge_missing_file: "Waxbill 没有找到这个文件。它应在：",
             media_missing_file: "关联的文件夹里没有这个文件。它应在：",
             media_ambiguous_file: "关联的文件夹里有多个文件以此路径结尾，为免显示错的文件，这里不显示。请关联更直接包含它的文件夹。它应在：",
             no_media: "关联媒体文件夹后即可查看此文件。",
