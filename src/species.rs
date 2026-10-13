@@ -66,8 +66,9 @@ impl SpeciesData {
             .unwrap_or(0)
     }
 
-    /// (min, max) date (`YYYY-MM-DD`) of the `datetime` column by lexical scan —
-    /// ISO-ish strings sort chronologically, so no timestamp parsing is needed.
+    /// (min, max) date (`YYYY-MM-DD`) of the `datetime` column, read the way
+    /// the time analysis reads it. Text order would not do: "2026/9/1" sorts
+    /// after "2026/10/1". Values it cannot read are skipped.
     pub fn datetime_range(&self) -> (String, String) {
         let Some(name) = self.actual("datetime") else {
             return (String::new(), String::new());
@@ -82,16 +83,12 @@ impl SpeciesData {
         let Ok(ca) = series.str() else {
             return (String::new(), String::new());
         };
-        let (mut lo, mut hi): (Option<&str>, Option<&str>) = (None, None);
-        for value in ca.into_iter().flatten() {
-            if lo.map_or(true, |l| value < l) {
-                lo = Some(value);
-            }
-            if hi.map_or(true, |h| value > h) {
-                hi = Some(value);
-            }
+        let (mut lo, mut hi): (Option<NaiveDateTime>, Option<NaiveDateTime>) = (None, None);
+        for at in ca.into_iter().flatten().filter_map(parse_time) {
+            lo = Some(lo.map_or(at, |l| l.min(at)));
+            hi = Some(hi.map_or(at, |h| h.max(at)));
         }
-        let date = |s: Option<&str>| s.map(|v| v.get(..10).unwrap_or(v).to_string()).unwrap_or_default();
+        let date = |at: Option<NaiveDateTime>| at.map(|at| at.format("%Y-%m-%d").to_string()).unwrap_or_default();
         (date(lo), date(hi))
     }
 
@@ -504,6 +501,17 @@ other,c9,dep9,赤狐,e9,d/1.jpg,2026-01-01 10:00:00
         let counts = hours(&sd.activity_by_hour("__all__", &[], &[], "Fox").unwrap());
         assert_eq!((counts[9], counts[21], counts[7]), (1, 1, 1));
         assert_eq!(counts.iter().sum::<i64>(), 3);
+    }
+
+    #[test]
+    fn date_range_compares_times_not_text() {
+        let csv = "species,path,datetime\n\
+            Fox,a/1.jpg,2026/9/1 8:00\n\
+            Fox,a/2.jpg,2026/10/1 9:38\n\
+            Fox,a/3.jpg,2026-01-14 21:05:00\n\
+            Fox,a/4.jpg,not a time\n";
+        let sd = SpeciesData::from_csv_text(csv).unwrap();
+        assert_eq!(sd.datetime_range(), ("2026-01-14".to_string(), "2026-10-01".to_string()));
     }
 
     #[test]
