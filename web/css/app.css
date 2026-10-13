@@ -1465,6 +1465,40 @@ tbody tr:hover {
 .rv-media-status.is-problem {
     color: var(--accent-strong);
 }
+#review-copy-open {
+    margin-left: auto;
+}
+.rv-copy {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+}
+.rv-copy.hidden {
+    display: none;
+}
+.rv-copy p {
+    margin: 0 0 8px;
+}
+.rv-copy-names {
+    margin: 0 0 8px;
+    padding-left: 18px;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}
+.rv-copy progress {
+    display: block;
+    width: 100%;
+    margin: 0 0 10px;
+    accent-color: var(--accent);
+}
+.rv-copy-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
 .rv-views {
     display: inline-flex;
 }

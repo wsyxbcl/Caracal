@@ -41,6 +41,8 @@ const el = {
     mediaLink: document.getElementById("review-media-link"),
     mediaRecall: document.getElementById("review-media-recall"),
     mediaStatus: document.getElementById("review-media-status"),
+    copyOpen: document.getElementById("review-copy-open"),
+    copyPanel: document.getElementById("review-copy-panel"),
     folderInput: document.getElementById("review-folder-input"),
     views: document.getElementById("review-views"),
     grid: document.getElementById("review-grid"),
@@ -79,6 +81,8 @@ const viewerUrls = new Map(); // media path -> object URL, the viewer's file and
 let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
+let copying = null; // the copy panel: { phase: "idle" | "running" | "done", … }
+let copyModule = null;
 let linking = 0; // counts links started: a newer one makes an older one in flight stale
 let recall = null; // a folder linked on an earlier visit, waiting for a click to allow it again
 let buildMs = null; // how long the last table took to read, for the benchmark
@@ -140,6 +144,9 @@ function build(edits) {
         el.viewer.classList.add("hidden");
         document.documentElement.classList.remove("rv-viewer-open");
     }
+    copying?.controller?.abort();
+    copying = null;
+    renderCopy();
     session?.free();
     session = null;
     filters = noFilters();
@@ -243,8 +250,10 @@ export function applyText() {
         button.textContent = t("review", `view_${button.dataset.view}`);
     }
     el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    el.copyOpen.textContent = t("review", "copy_open");
     renderMediaStatus();
     renderRecall();
+    renderCopy();
     if (!table) el.empty.textContent = t("review", "empty");
     if (session) render();
 }
@@ -421,6 +430,7 @@ function checkRow(facet, value, label, n, checked, muted = false) {
 }
 
 function renderBatch() {
+    if (copying?.phase === "idle") renderCopy(); // its scope follows the selection
     el.batch.classList.toggle("hidden", !selected.size);
     if (!selected.size) return;
     el.batch.innerHTML = `
@@ -755,6 +765,7 @@ function renderRecall() {
 
 function afterLink() {
     el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    renderCopy();
     renderMediaStatus();
     renderRecall();
     clearViewerUrls();
@@ -1217,6 +1228,108 @@ function commitEditor() {
     else edit({ op: "add_individual", files, individual: value, species: species ?? null });
 }
 
+// ---- copying media into a folder ----------------------------------------------
+// Flat, each file named by its tags (copy_name.rs, review-copy.js). The ticked
+// files when there are any, otherwise every file shown.
+
+function copyScope() {
+    if (!selected.size) return { kind: "shown", indices: shown };
+    const inView = shown.filter((i) => selected.has(i));
+    const seen = new Set(inView);
+    return { kind: "selected", indices: [...inView, ...[...selected].filter((i) => !seen.has(i))] };
+}
+
+const copyWhy = (why) =>
+    ({ missing: t("review", "thumb_missing"), ambiguous: t("review", "thumb_ambiguous"), unreachable: t("review", "thumb_unreachable") })[why] ?? why;
+
+function renderCopy() {
+    const canWrite = typeof window.showDirectoryPicker === "function";
+    el.copyOpen.disabled = !canWrite || !media.linked() || copying !== null;
+    el.copyOpen.title = !canWrite ? t("review", "copy_unsupported") : media.linked() ? "" : t("review", "copy_unlinked");
+    el.copyPanel.classList.toggle("hidden", !copying);
+    if (!copying) {
+        delete el.copyPanel.dataset.phase;
+        return;
+    }
+    const button = (action, label, secondary = true) =>
+        `<button type="button" class="${secondary ? "secondary" : ""}" data-action="${action}">${escHtml(t("review", label))}</button>`;
+    if (copying.phase === "idle") {
+        const scope = copyScope();
+        const n = scope.indices.length;
+        const examples = n ? JSON.parse(session.copy_names_json(Uint32Array.from(scope.indices.slice(0, 3)))) : [];
+        el.copyPanel.innerHTML = `
+            <p>${escHtml(n ? t("review", scope.kind === "selected" ? "copy_selected" : "copy_shown", { n: fmt(n) }) : t("review", "copy_none"))}</p>
+            ${examples.length ? `<p class="rv-hint">${escHtml(t("review", "copy_example"))}</p>
+            <ul class="rv-copy-names">${examples.map((e) => `<li><code>${escHtml(e.name)}</code></li>`).join("")}</ul>` : ""}
+            <p class="rv-hint">${escHtml(t("review", "copy_note"))}</p>
+            <div class="rv-copy-buttons">${n ? button("copy-start", "copy_start", false) : ""}${button("copy-close", "copy_close")}</div>`;
+        return;
+    }
+    const phase = el.copyPanel.dataset.phase;
+    el.copyPanel.dataset.phase = copying.phase;
+    if (copying.phase === "running") {
+        const { done } = copying.progress;
+        const line = t("review", "copy_running", { folder: copying.folder, done: fmt(done), total: fmt(copying.total) });
+        // Updated in place, so the Cancel button stays under the pointer.
+        if (phase === "running") {
+            el.copyPanel.querySelector("p").textContent = line;
+            el.copyPanel.querySelector("progress").value = done;
+            return;
+        }
+        el.copyPanel.innerHTML = `
+            <p>${escHtml(line)}</p>
+            <progress max="${copying.total}" value="${done}"></progress>
+            <div class="rv-copy-buttons">${button("copy-cancel", "copy_cancel")}</div>`;
+        return;
+    }
+    const r = copying.result;
+    const counts = { folder: copying.folder, copied: fmt(r.copied), total: fmt(copying.total), done: fmt(r.copied + r.already + r.failed.length) };
+    let text = t("review", r.cancelled ? "copy_cancelled" : "copy_done", counts);
+    if (r.already) text += " " + t("review", "copy_already", { n: fmt(r.already) });
+    if (r.failed.length) text += " " + t("review", "copy_failed", { n: fmt(r.failed.length) });
+    const listed = r.failed.slice(0, 20);
+    el.copyPanel.innerHTML = `
+        <p>${escHtml(text)}</p>
+        ${listed.length ? `<ul class="rv-copy-names">${listed.map((f) => `<li title="${escAttr(f.media)}"><code>${escHtml(f.media.split(/[\\/]/).slice(-2).join("/"))}</code> — ${escHtml(copyWhy(f.why))}</li>`).join("")}
+            ${r.failed.length > listed.length ? `<li>${escHtml(t("review", "copy_more", { n: fmt(r.failed.length - listed.length) }))}</li>` : ""}</ul>` : ""}
+        <div class="rv-copy-buttons">${button("copy-close", "copy_close")}</div>`;
+}
+
+async function startCopy() {
+    const { indices } = copyScope();
+    if (!indices.length) return;
+    let dir;
+    try {
+        dir = await window.showDirectoryPicker({ id: "caracal-copy", mode: "readwrite" });
+    } catch (error) {
+        if (error?.name !== "AbortError") showError(error.message || String(error));
+        return;
+    }
+    const entries = JSON.parse(session.copy_names_json(Uint32Array.from(indices)));
+    const controller = new AbortController();
+    const run = { phase: "running", controller, folder: dir.name, total: entries.length, progress: { done: 0 } };
+    copying = run;
+    renderCopy();
+    let result;
+    try {
+        copyModule ??= await import("./review-copy.js");
+        result = await copyModule.copyFiles(dir, entries, {
+            signal: controller.signal,
+            onProgress: (progress) => {
+                if (copying !== run) return;
+                run.progress = progress;
+                renderCopy();
+            },
+        });
+    } catch (error) {
+        // The folder could not be read or written at all.
+        result = { copied: 0, already: 0, failed: [{ media: dir.name, name: "", why: error?.message || String(error) }], cancelled: controller.signal.aborted };
+    }
+    if (copying !== run) return;
+    copying = { phase: "done", folder: dir.name, total: entries.length, result };
+    renderCopy();
+}
+
 // ---- export -------------------------------------------------------------------
 
 function exportTable(scope, suffix) {
@@ -1246,8 +1359,18 @@ function wire() {
     el.exportChanged.addEventListener("click", () => exportTable({ scope: "changed" }, "changed"));
     el.exportShown.addEventListener("click", () => exportTable({ scope: "some", files: shown }, "selection"));
 
+    el.copyOpen.addEventListener("click", () => {
+        copying = { phase: "idle" };
+        renderCopy();
+    });
     el.section.addEventListener("click", (event) => {
         const action = event.target.closest("[data-action]")?.dataset.action;
+        if (action === "copy-start") startCopy();
+        if (action === "copy-cancel") copying?.controller?.abort();
+        if (action === "copy-close") {
+            copying = null;
+            renderCopy();
+        }
         if (action === "refresh") refresh();
         if (action === "discard") {
             session.replay_json("[]");

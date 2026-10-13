@@ -204,6 +204,27 @@ export async function fileOf(path) {
     }
 }
 
+/// The media file as a stream, for copying it: `{ stream, size }`. From
+/// Waxbill it is written as it arrives instead of being held in memory first.
+export async function streamOf(path) {
+    if (source?.kind === "remote") {
+        const response = await fetchRemote(path);
+        return { stream: response.body, size: Number(response.headers.get("Content-Length")) || null };
+    }
+    const file = await fileOf(path);
+    return { stream: file.stream(), size: file.size };
+}
+
+/// Bytes `start` to `end` of the media file (a range request from Waxbill).
+export async function bytesOf(path, start, end) {
+    if (source?.kind === "remote") {
+        const response = await fetchRemote(path, { headers: { Range: `bytes=${start}-${end - 1}` } });
+        const buffer = await response.arrayBuffer();
+        return response.status === 206 ? buffer : buffer.slice(start, end);
+    }
+    return (await fileOf(path)).slice(start, end).arrayBuffer();
+}
+
 // ---- thumbnails ---------------------------------------------------------------
 
 const keyOf = (path, width) => `${width}|${path}`;
