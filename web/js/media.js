@@ -52,6 +52,10 @@ export const sourceKind = () => source?.kind ?? null;
 function startWorkers() {
     for (const worker of workers) worker.terminate();
     workers = [];
+    // Requests to the workers just stopped will never be answered: settle them
+    // now, or their decode slots stay taken and their callers wait forever.
+    for (const handler of replies.values()) handler.reject(new Error("replaced"));
+    replies.clear();
     for (let i = 0; i < WORKERS; i++) {
         const worker = new Worker(new URL("./media-worker.js", import.meta.url), { type: "module" });
         worker.onmessage = (event) => {

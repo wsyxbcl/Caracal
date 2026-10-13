@@ -78,6 +78,7 @@ const viewerUrls = new Map(); // media path -> object URL, the viewer's file and
 let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
+let linking = 0; // counts links started: a newer one makes an older one in flight stale
 let buildMs = null; // how long the last table took to read, for the benchmark
 
 function readView() {
@@ -593,6 +594,7 @@ function openUploadPicker() {
 }
 
 async function linkFolder(handle) {
+    const mine = ++linking;
     const paths = mediaPaths();
     mediaReport = { kind: "linking", name: handle.name };
     renderMediaStatus();
@@ -600,10 +602,12 @@ async function linkFolder(handle) {
     let aligned;
     try {
         aligned = await media.linkFolder(handle, samplePaths(paths), (progress) => {
+            if (mine !== linking) return;
             mediaReport = { kind: "searching", name: handle.name, n: progress.candidates };
             renderMediaStatus();
         });
     } catch {
+        if (mine !== linking) return;
         media.forget();
         mediaReport = { kind: "not_found", name: handle.name, example: paths[0] || "" };
         afterLink();
@@ -611,8 +615,16 @@ async function linkFolder(handle) {
     }
     const prefix = aligned.prefix || [];
     const label = [handle.name, ...prefix].join("/");
+    if (mine !== linking) return;
     const t1 = performance.now();
-    const { missing } = await media.check(paths);
+    let missing;
+    try {
+        ({ missing } = await media.check(paths));
+    } catch (error) {
+        if (mine !== linking) return;
+        throw error;
+    }
+    if (mine !== linking) return;
     mediaReport = {
         kind: "linked",
         ms: { align: Math.round(t1 - t0), check: Math.round(performance.now() - t1) },
@@ -628,6 +640,7 @@ async function linkFolder(handle) {
 }
 
 function linkUpload(files, label) {
+    linking++;
     const paths = mediaPaths();
     const picked = files.map((file) => file.webkitRelativePath || file.name);
     const matches = session.match_picked(JSON.stringify(picked));
