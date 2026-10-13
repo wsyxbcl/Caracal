@@ -537,6 +537,7 @@ function benchInfo() {
         rows: session?.row_count() ?? 0,
         buildMs,
         mediaFound: r?.kind === "linked" ? r.found : 0,
+        linkMs: r?.ms ?? null, // a folder: finding the table's root in it, then checking every file
         media:
             r?.kind === "linked"
                 ? `${media.sourceKind() === "folder" ? "folder" : "upload"} "${r.name}", ${r.found} of ${r.total} found`
@@ -595,6 +596,7 @@ async function linkFolder(handle) {
     const paths = mediaPaths();
     mediaReport = { kind: "linking", name: handle.name };
     renderMediaStatus();
+    const t0 = performance.now();
     let aligned;
     try {
         aligned = await media.linkFolder(handle, samplePaths(paths), (progress) => {
@@ -609,9 +611,11 @@ async function linkFolder(handle) {
     }
     const prefix = aligned.prefix || [];
     const label = [handle.name, ...prefix].join("/");
+    const t1 = performance.now();
     const { missing } = await media.check(paths);
     mediaReport = {
         kind: "linked",
+        ms: { align: Math.round(t1 - t0), check: Math.round(performance.now() - t1) },
         name: label,
         total: paths.length,
         found: paths.length - missing.length,

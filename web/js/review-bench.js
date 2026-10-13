@@ -299,7 +299,7 @@ function summary(r) {
         `Rendering: ${m.renderer}${m.softwareRendering ? " (software)" : ""}; secure context ${m.secureContext}, folder handles ${m.folderHandles}, WebCodecs ${m.webCodecs}`,
         `Browser: ${m.userAgent}`,
         `Table: ${t.files.toLocaleString()} files (${t.rows.toLocaleString()} rows), read in ${t.buildMs} ms`,
-        `Media: ${t.media}`,
+        `Media: ${t.media}${t.linkMs ? `; linked in ${((t.linkMs.align + t.linkMs.check) / 1000).toFixed(1)} s (finding the root ${t.linkMs.align} ms, checking every file ${t.linkMs.check} ms)` : ""}`,
         r.filterMs.length
             ? `Filter click (${r.filterFacet}): work median ${med(r.filterMs)} ms, max ${Math.max(...r.filterMs)} ms; on screen median ${med(r.filterToScreenMs)} ms`
             : "Filter click: no filter offers a choice in this table",
