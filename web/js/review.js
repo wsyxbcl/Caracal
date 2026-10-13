@@ -357,7 +357,10 @@ function renderFilters(counts) {
     ];
     for (const [facet, values, none] of facetSpecs) {
         // Nothing to choose between: a column with one value, or none at all.
-        if (values.length <= 1 && !filters[facet].length) continue;
+        // The deployment group stays while its path level can be changed, or
+        // a level that leaves one deployment could not be changed back.
+        const levelChoice = facet === "deployments" && !source.from_column && source.levels.length > 1;
+        if (values.length <= 1 && !filters[facet].length && !levelChoice) continue;
         const query = (facetQuery[facet] || "").toLowerCase();
         const visible = values.filter(([v]) => !query || v.toLowerCase().includes(query));
         facetLists[facet] = visible.map(([v]) => v);
