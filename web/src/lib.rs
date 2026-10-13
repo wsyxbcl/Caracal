@@ -9,7 +9,7 @@ mod species;
 #[path = "../../src/util.rs"]
 mod util;
 
-use std::cell::{Ref, RefCell};
+use std::cell::{OnceCell, Ref, RefCell};
 
 use polars::prelude::*;
 use serde::Serialize;
@@ -32,7 +32,8 @@ pub struct WasmExplorer {
     csv: String,
     data: RefCell<Option<PreparedData>>,
     species: SpeciesData, // maze-stats: same CSV, species-analysis view
-    deploy_path_index: i32, // remembered so a species-scoped subset derives the same deployments
+    deploy_path_index: i32, // the level asked for (0 = detect)
+    resolved_path_index: OnceCell<i32>, // the level this whole table uses, handed to its subsets
 }
 
 impl WasmExplorer {
@@ -40,7 +41,26 @@ impl WasmExplorer {
     /// time-analysis `PreparedData` to first use.
     fn from_csv(csv: String, deploy_path_index: i32) -> Result<WasmExplorer, JsValue> {
         let species = SpeciesData::from_csv_text(&csv).map_err(to_js_error)?;
-        Ok(Self { csv, data: RefCell::new(None), species, deploy_path_index })
+        Ok(Self { csv, data: RefCell::new(None), species, deploy_path_index, resolved_path_index: OnceCell::new() })
+    }
+
+    /// The path level this table's deployments come from (0 when it has a
+    /// `deployment` column). A subset must use it rather than detect its own:
+    /// detection on fewer paths can settle on another level, e.g. `100MEDIA`
+    /// when one species was only seen at one deployment.
+    fn path_index_for_subsets(&self) -> i32 {
+        if self.deploy_path_index >= 1 {
+            return self.deploy_path_index;
+        }
+        if let Some(index) = self.resolved_path_index.get() {
+            return *index;
+        }
+        let index = match self.data.borrow().as_ref() {
+            Some(data) => data.deployment_source.path_index.unwrap_or(0),
+            // Not built yet (and costly to build): the same choice it would make.
+            None => PreparedData::default_path_index(&self.csv),
+        };
+        *self.resolved_path_index.get_or_init(|| index)
     }
 
     /// The time-analysis model, built on first access and cached.
@@ -272,7 +292,7 @@ impl WasmExplorer {
             .species
             .filtered_csv(&project, &parse_str_list(&collections)?, &parse_str_list(&deployments)?, &species)
             .map_err(to_js_error)?;
-        Self::from_csv(csv, self.deploy_path_index)
+        Self::from_csv(csv, self.path_index_for_subsets())
     }
 
     /// A new explorer scoped to a project + collections (no species filter), so
@@ -288,7 +308,7 @@ impl WasmExplorer {
             .species
             .scoped_csv(&project, &parse_str_list(&collections)?, &[])
             .map_err(to_js_error)?;
-        Self::from_csv(csv, self.deploy_path_index)
+        Self::from_csv(csv, self.path_index_for_subsets())
     }
 
     /// Whether the CSV carries a `collection` column (drives the time-analysis
@@ -537,3 +557,4 @@ fn deployment_points_to_json(df: &DataFrame) -> Result<String, JsValue> {
         .collect();
     serde_json::to_string(&rows).map_err(to_js_error)
 }
+

@@ -153,6 +153,20 @@ impl PreparedData {
         )
     }
 
+    /// The path level `from_csv_text` derives deployments from when no level
+    /// is asked for: the detected one, else the deepest directory. 0 when the
+    /// table has a `deployment` column or no usable path. A subset of rows must
+    /// be given this level rather than detect its own, which can differ.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn default_path_index(csv_content: &str) -> i32 {
+        match Self::probe_deploy_path(csv_content) {
+            Ok(probe) if !probe.has_deployment_column => {
+                probe.detected_path_index.unwrap_or(probe.path_levels.len() as i32)
+            }
+            _ => 0,
+        }
+    }
+
     /// Inspect a CSV's `path` column so the UI can offer manual
     /// deployment-path-level selection when automatic derivation fails. Errors
     /// only when there is no usable `path` column at all (then the caller should
@@ -1121,6 +1135,25 @@ mod tests {
             .iter()
             .find(|deployment| deployment.deployment == name)
             .expect("deployment present")
+    }
+
+    #[test]
+    fn a_subset_keeps_the_whole_tables_deployment_level() {
+        // Over the whole table the level that varies is dep1/dep2. One
+        // species, seen at one deployment only, detected on its own rows
+        // lands on the deepest directory, 100MEDIA.
+        let whole = "species,path,datetime\n\
+            Fox,p/c/dep1/100MEDIA/a.jpg,2026-01-01 08:00:00\n\
+            Hare,p/c/dep2/100MEDIA/b.jpg,2026-01-01 09:00:00\n";
+        let fox = "species,path,datetime\n\
+            Fox,p/c/dep1/100MEDIA/a.jpg,2026-01-01 08:00:00\n";
+        assert_eq!(PreparedData::default_path_index(whole), 2); // levels below `p`
+        let detected = PreparedData::from_csv_text(fox, None).unwrap();
+        assert_eq!(detected.deployments[0].deployment, "100MEDIA");
+        let kept = PreparedData::from_csv_text(fox, Some(PreparedData::default_path_index(whole))).unwrap();
+        assert_eq!(kept.deployments[0].deployment, "dep1");
+        // A table with a deployment column needs no level.
+        assert_eq!(PreparedData::default_path_index("deployment,path,datetime\nd1,p/a.jpg,2026-01-01 08:00:00\n"), 0);
     }
 
     #[test]
