@@ -253,9 +253,10 @@ impl SpeciesData {
         lf = lf.group_by([sc().alias("species")]).agg(aggs);
 
         let by = if sort_metric == "captures" && self.has_event_id() { "captures" } else { "detections" };
+        // Ties by name, so equal counts keep one order from load to load.
         lf = lf.sort_by_exprs(
-            [col(by)],
-            SortMultipleOptions::default().with_order_descending(true),
+            [col(by), col("species")],
+            SortMultipleOptions::default().with_order_descending_multi([true, false]),
         );
         lf.collect().context("species aggregation failed")
     }
@@ -503,6 +504,18 @@ other,c9,dep9,赤狐,e9,d/1.jpg,2026-01-01 10:00:00
         let counts = hours(&sd.activity_by_hour("__all__", &[], &[], "Fox").unwrap());
         assert_eq!((counts[9], counts[21], counts[7]), (1, 1, 1));
         assert_eq!(counts.iter().sum::<i64>(), 3);
+    }
+
+    #[test]
+    fn equal_counts_are_ordered_by_name() {
+        let csv = "species,path\nWolf,a/1.jpg\nBear,a/2.jpg\nFox,a/3.jpg\nFox,a/4.jpg\nAnt,a/5.jpg\n";
+        let sd = SpeciesData::from_csv_text(csv).unwrap();
+        for _ in 0..5 {
+            let table = sd.species_stats("__all__", &[], &[], "detections", &[], false).unwrap();
+            let names: Vec<String> =
+                table.column("species").unwrap().str().unwrap().into_no_null_iter().map(String::from).collect();
+            assert_eq!(names, ["Fox", "Ant", "Bear", "Wolf"]);
+        }
     }
 
     #[test]
