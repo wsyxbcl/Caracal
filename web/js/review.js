@@ -697,6 +697,10 @@ async function linkRemote(base) {
         if (mine !== linking) return;
         mediaReport = { kind: "bridge_lost" };
         renderMediaStatus();
+        // Waxbill has closed: the folder this browser remembers takes over,
+        // straight away if it may still be read, else offered as one click.
+        link = null;
+        recallFolder();
     });
     mediaReport = { kind: "linked", remote: true, name: "Waxbill", total: paths.length, found: null, missing: [], ambiguous: 0, shaky: null, tied: null };
     afterLink();
@@ -758,7 +762,7 @@ async function useRecalled() {
 }
 
 function renderRecall() {
-    const offer = recall && !media.linked();
+    const offer = recall && (!media.linked() || mediaReport?.kind === "bridge_lost");
     el.mediaRecall.classList.toggle("hidden", !offer);
     if (offer) el.mediaRecall.textContent = t("review", "media_recall", { name: recall.name });
 }
@@ -795,6 +799,7 @@ function renderMediaStatus() {
     if (r.ambiguous) text += t("review", "media_ambiguous", { n: fmt(r.ambiguous) });
     if (r.tied) text += " " + t("review", "media_tied", r.tied);
     if (r.shaky) text += " " + t("review", "media_shaky", { hits: r.shaky.hits, probes: r.shaky.probes });
+    if (r.remote) text += t("review", "media_bridge_keep");
     el.mediaStatus.textContent = text;
     el.mediaStatus.title = r.missing.slice(0, 20).join("\n");
 }
