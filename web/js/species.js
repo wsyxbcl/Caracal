@@ -356,7 +356,9 @@ function populateMs(level, values) {
 }
 
 // Fetch + repopulate the given levels (cascading), scoped by current filters.
+// A table without taxonomy columns has no dropdowns to fill.
 function refreshTaxonLevels(levels) {
+    if (!state.explorer.has_taxonomy()) return;
     const collections = JSON.stringify([
         ...speciesState.collections,
     ]);
