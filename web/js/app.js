@@ -81,6 +81,8 @@ const metricLabelRange =
 const uploadTitle = document.getElementById("upload-title"); // the scoped explorer (built on demand)
 const uploadCopy = document.getElementById("upload-copy");
 const reloadNote = document.getElementById("reload-note");
+const linkNote = document.getElementById("link-note");
+let incoming = readLink(); // what a link asked for, until a table opens
 const csvUploadInput = document.getElementById("csv-upload");
 const filedrop = document.getElementById("filedrop");
 const filedropText = document.getElementById("filedrop-text");
@@ -174,6 +176,8 @@ function updateSourceControls() {
         reloadNote.textContent = t("static", "reload_unsupported");
         reloadNote.classList.remove("hidden");
     }
+    linkNote.classList.toggle("hidden", !incoming.table);
+    if (incoming.table) linkNote.textContent = t("static", "link_table", { name: incoming.table });
     if (lastSourceLabel) {
         currentSourceLabel.textContent = t(
             "static",
@@ -468,6 +472,9 @@ async function loadTable(file, source, pathIndex = -1) {
     }
     currentTable = { bytes, name: file.name, text: csvText, source, pathIndex };
     spEl.switch.classList.remove("hidden");
+    const wanted = incoming.mode;
+    incoming = { mode: null, table: null };
+    updateSourceControls();
     if (currentMode() === "review") {
         // Whether the table has species is known once the charts are built;
         // until then let the tab try (it falls back to Time if not).
@@ -479,6 +486,8 @@ async function loadTable(file, source, pathIndex = -1) {
         return;
     }
     await loadExplorer(csvText, file.name, source, pathIndex);
+    // A table without species keeps the Species tab disabled: stay in Time.
+    if (wanted === "species" && !spEl.speciesTab.disabled) await setMode("species");
 }
 
 async function loadFromFile(file) {
@@ -701,6 +710,26 @@ async function enterReview() {
     }
 }
 
+// A link from Waxbill: `#review`, or `#<time|species|review>&table=<file
+// name>`. A page cannot be handed a local file, so the link only names the
+// table (Waxbill copies its full path to the clipboard); the page says which
+// file to open and goes to that mode once it is open. The fragment never
+// reaches the server.
+function readLink() {
+    const [mode, ...params] = location.hash.replace(/^#/, "").split("&");
+    let table = null;
+    for (const param of params) {
+        const at = param.indexOf("=");
+        if (at < 0 || param.slice(0, at) !== "table") continue;
+        try {
+            table = decodeURIComponent(param.slice(at + 1));
+        } catch {
+            table = param.slice(at + 1);
+        }
+    }
+    return { mode: ["time", "species", "review"].includes(mode) ? mode : null, table: table || null };
+}
+
 // `#review` opens the page in Review, so a link (Waxbill's) can land there.
 function setHash(hash) {
     if (location.hash !== hash) {
@@ -731,7 +760,7 @@ registerMode("review", {
 
 try {
     applyLanguage();
-    if (location.hash === "#review") {
+    if (incoming.mode === "review") {
         spEl.switch.classList.remove("hidden");
         updateSourceControls();
         await setMode("review");

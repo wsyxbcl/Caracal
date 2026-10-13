@@ -86,6 +86,8 @@ const I18N = {
                 "Currently only [serval tags.csv](https://github.com/wsyxbcl/Serval/blob/master/docs/tags_csv_schema.md) is supported, usually produced by `serval observe -x` or `serval xmp init --info`. [Camtrap DP](https://camtrap-dp.tdwg.org/) support is planned.",
             reload_unsupported:
                 "This browser re-opens the file picker on Reload (no one-click reload from disk).",
+            link_table:
+                "Open “{name}”: its full path is on the clipboard, so paste it into the file dialog's name box.",
         },
         bucket: {
             day: "day",
@@ -349,6 +351,8 @@ const I18N = {
                 "目前仅支持 [serval tags.csv](https://github.com/wsyxbcl/Serval/blob/master/docs/tags_csv_schema.md)，通常由 `serval observe -x` 或 `serval xmp init --info` 初始化 xmp 时生成。后续将支持 [Camtrap DP](https://camtrap-dp.tdwg.org/)。",
             reload_unsupported:
                 "本浏览器点击“重新加载”会再次打开文件选择框（不支持从磁盘一键重新加载）。",
+            link_table:
+                "请打开“{name}”：完整路径已复制到剪贴板，在选择文件对话框的文件名一栏粘贴即可。",
         },
         bucket: {
             day: "天",
