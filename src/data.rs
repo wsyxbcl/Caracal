@@ -606,7 +606,7 @@ fn parse_effective_timestamp(
     parse_datetime_text(&raw_datetime, row_number, "datetime")
 }
 
-fn parse_datetime_text(raw: &str, row_number: usize, column_name: &str) -> Result<NaiveDateTime> {
+pub(crate) fn parse_datetime_text(raw: &str, row_number: usize, column_name: &str) -> Result<NaiveDateTime> {
     let value = raw.trim();
     if value.is_empty() {
         bail!("missing {column_name} at row {row_number}");

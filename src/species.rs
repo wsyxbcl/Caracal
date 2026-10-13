@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use polars::prelude::*;
 use polars_io::prelude::{CsvReadOptions, CsvWriter, SerReader, SerWriter};
+use chrono::{NaiveDateTime, Timelike};
 use std::collections::HashMap;
 use std::io::Cursor;
 
@@ -405,24 +406,20 @@ impl SpeciesData {
         let dt = df.column("__dt")?.str()?;
         if self.has_event_id() {
             // Assign each distinct event to the hour of its earliest detection.
-            // ISO-ish datetime strings sort lexically = chronologically.
             let ev = df.column("__ev")?.str()?;
-            let mut earliest: HashMap<String, (String, u32)> = HashMap::new();
+            let mut earliest: HashMap<String, NaiveDateTime> = HashMap::new();
             for (d, e) in dt.into_iter().zip(ev.into_iter()) {
                 let (Some(d), Some(e)) = (d, e) else { continue };
-                let Some(h) = hour_of(d) else { continue };
-                earliest
-                    .entry(e.to_string())
-                    .and_modify(|cur| if d < cur.0.as_str() { *cur = (d.to_string(), h); })
-                    .or_insert_with(|| (d.to_string(), h));
+                let Some(at) = parse_time(d) else { continue };
+                earliest.entry(e.to_string()).and_modify(|cur| *cur = (*cur).min(at)).or_insert(at);
             }
-            for (_, (_, h)) in earliest {
-                counts[h as usize] += 1;
+            for at in earliest.into_values() {
+                counts[at.hour() as usize] += 1;
             }
         } else {
             for d in dt.into_iter().flatten() {
-                if let Some(h) = hour_of(d) {
-                    counts[h as usize] += 1;
+                if let Some(at) = parse_time(d) {
+                    counts[at.hour() as usize] += 1;
                 }
             }
         }
@@ -441,12 +438,11 @@ impl SpeciesData {
     }
 }
 
-/// Hour-of-day (0..23) from an ISO-ish datetime string ("YYYY-MM-DD HH:MM:SS"
-/// or with a `T` separator), by reading the two digits after the date/time
-/// separator. Returns `None` if the shape is unexpected.
-fn hour_of(s: &str) -> Option<u32> {
-    let sep = s.find(|c| c == ' ' || c == 'T')?;
-    s.get(sep + 1..sep + 3)?.parse::<u32>().ok().filter(|h| *h < 24)
+/// A datetime cell read the way the time analysis reads it, so every format
+/// it accepts (e.g. Excel's "2026/1/14 9:38") counts here too. `None` for a
+/// value it would reject.
+fn parse_time(s: &str) -> Option<NaiveDateTime> {
+    crate::data::parse_datetime_text(s, 0, "datetime").ok()
 }
 
 /// Taxon levels in hierarchy order (drives the cascading dropdowns).
@@ -490,6 +486,35 @@ maze,c2,dep3,岩羊,e4,c/1.jpg,2026-01-03 07:00:00
 maze,c2,dep3,Blank,e5,c/2.jpg,2026-01-03 07:01:00
 other,c9,dep9,赤狐,e9,d/1.jpg,2026-01-01 10:00:00
 ";
+
+    fn hours(df: &DataFrame) -> Vec<i64> {
+        df.column("event_count").unwrap().i64().unwrap().into_no_null_iter().collect()
+    }
+
+    #[test]
+    fn activity_reads_every_datetime_format_the_time_analysis_does() {
+        // Excel writes "2026/1/14 9:38": one-digit hours, no seconds.
+        let csv = "species,path,datetime\n\
+            Fox,a/1.jpg,2026/1/14 9:38\n\
+            Fox,a/2.jpg,2026-01-14 21:05:00\n\
+            Fox,a/3.jpg,2026-01-14T07:00:00+08:00\n\
+            Fox,a/4.jpg,not a time\n";
+        let sd = SpeciesData::from_csv_text(csv).unwrap();
+        let counts = hours(&sd.activity_by_hour("__all__", &[], &[], "Fox").unwrap());
+        assert_eq!((counts[9], counts[21], counts[7]), (1, 1, 1));
+        assert_eq!(counts.iter().sum::<i64>(), 3);
+    }
+
+    #[test]
+    fn an_event_counts_at_its_earliest_time_not_its_first_in_text_order() {
+        // As text "2026/1/14 10:02" sorts before "2026/1/14 9:38".
+        let csv = "species,event_id,path,datetime\n\
+            Fox,e1,a/1.jpg,2026/1/14 10:02\n\
+            Fox,e1,a/2.jpg,2026/1/14 9:38\n";
+        let sd = SpeciesData::from_csv_text(csv).unwrap();
+        let counts = hours(&sd.activity_by_hour("__all__", &[], &[], "Fox").unwrap());
+        assert_eq!((counts[9], counts[10]), (1, 0));
+    }
 
     #[test]
     fn aggregates_detections_and_captures() {
