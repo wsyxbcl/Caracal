@@ -211,7 +211,6 @@ function applyStaticText() {
     introLede.textContent = t("static", "intro_lede");
     introOffline.textContent = t("static", "intro_offline");
     introTech.textContent = t("static", "intro_tech");
-    navLinks.upload.textContent = t("static", "nav_upload");
     navLinks.controls.textContent = t("static", "nav_controls");
     navLinks.overview.textContent = t("static", "nav_overview");
     navLinks.detail.textContent = t("static", "nav_detail");
@@ -704,9 +703,8 @@ async function enterAnalysis(id) {
 
 async function enterReview() {
     setHash(linkHash("review"));
-    for (const link of Object.values(navLinks)) {
-        link.hidden = link !== navLinks.upload;
-    }
+    // Review is one panel: its header carries no section links.
+    for (const link of Object.values(navLinks)) link.hidden = true;
     try {
         reviewModule ??= await import("./review.js");
         await reviewModule.open(currentTable);

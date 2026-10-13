@@ -127,6 +127,10 @@ main {
     transition: color 0.15s ease;
 }
 
+/* Controls a table has no use for are hidden with the attribute; layout
+   rules that set display would otherwise show them. */
+.toolbar[hidden],
+.control[hidden],
 .site-nav a[hidden] {
     display: none;
 }
@@ -425,6 +429,14 @@ label {
 select,
 button {
     font: inherit;
+}
+
+/* Checkboxes, radios and progress bars in the page's one accent, not the
+   browser's blue. */
+input[type="checkbox"],
+input[type="radio"],
+progress {
+    accent-color: var(--accent);
 }
 
 select {
@@ -1491,7 +1503,6 @@ tbody tr:hover {
     display: block;
     width: 100%;
     margin: 0 0 10px;
-    accent-color: var(--accent);
 }
 .rv-copy-buttons {
     display: flex;

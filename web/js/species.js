@@ -16,7 +16,6 @@ import {
 import { csvCell, escAttr, escHtml } from "./util.js";
 
 export const navLinks = {
-    upload: document.getElementById("nav-upload"),
     controls: document.getElementById("nav-controls"),
     overview: document.getElementById("nav-overview"),
     detail: document.getElementById("nav-detail"),
@@ -234,9 +233,11 @@ export function initSpeciesMode() {
     spEl.project.innerHTML = projects
         .map(
             (p) =>
-                `<option value="${escAttr(p)}">${p === "__all__" ? "(all data)" : escHtml(p)}</option>`,
+                `<option value="${escAttr(p)}">${p === "__all__" ? escHtml(t("species", "all_data")) : escHtml(p)}</option>`,
         )
         .join("");
+    // A table without projects has nothing to choose between.
+    spEl.project.closest(".control").hidden = projects.length < 2;
     speciesState.project = projects[0];
     loadProjectFilters();
     if (!speciesState.wired) {
@@ -269,6 +270,12 @@ function loadProjectFilters() {
         spEl.deploymentHint,
         onScopeChange,
     );
+    // Only the scopes this table has: no collection or deployment column, no
+    // empty "ALL 0" chooser for it.
+    spEl.collections.closest(".control").hidden = !summary.collections.length;
+    spEl.deployments.closest(".control").hidden = !summary.deployments.length;
+    document.getElementById("species-filters").hidden =
+        !summary.collections.length && !summary.deployments.length;
     const capOpt = spEl.metric.querySelector(
         'option[value="captures"]',
     );
@@ -479,7 +486,9 @@ export function renderSpecies() {
         state.explorer.project_summary_json(project),
     );
     spEl.statLine.textContent =
-        t("species", "stat", {
+        !summary.collections.length && !summary.deployments.length
+            ? ""
+            : t("species", "stat", {
             c: summary.collections.length,
             d: summary.deployments.length,
         }) +
