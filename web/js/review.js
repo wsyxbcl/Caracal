@@ -5,7 +5,7 @@
 
 import initReview, { ReviewSession } from "../pkg-review/caracal_review.js";
 import { clearError, showError } from "./errors.js";
-import { t } from "./i18n.js";
+import { currentLang, t } from "./i18n.js";
 import * as media from "./media.js";
 import { VirtualGrid } from "./review-grid.js";
 import { escAttr, escHtml } from "./util.js";
@@ -32,10 +32,8 @@ const el = {
     orderLabel: document.getElementById("review-order-label"),
     order: document.getElementById("review-order"),
     undo: document.getElementById("review-undo"),
-    exportAll: document.getElementById("review-export-all"),
-    exportChanged: document.getElementById("review-export-changed"),
-    exportShown: document.getElementById("review-export-shown"),
-    exportHint: document.getElementById("review-export-hint"),
+    exportOpen: document.getElementById("review-export-open"),
+    exportPanel: document.getElementById("review-export-panel"),
     filters: document.getElementById("review-filters"),
     batch: document.getElementById("review-batch"),
     mediaLink: document.getElementById("review-media-link"),
@@ -82,6 +80,7 @@ let link = null; // the media source to reuse for the next table: { kind, handle
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
 let copying = null; // the copy panel: { phase: "idle" | "running" | "done", … }
+let exporting = null; // the export panel while open: { choice }
 let copyModule = null;
 let linking = 0; // counts links started: a newer one makes an older one in flight stale
 let recall = null; // a folder linked on an earlier visit, waiting for a click to allow it again
@@ -146,7 +145,9 @@ function build(edits) {
     }
     copying?.controller?.abort();
     copying = null;
+    exporting = null;
     renderCopy();
+    renderExport();
     session?.free();
     session = null;
     filters = noFilters();
@@ -241,19 +242,17 @@ export function applyText() {
         option.textContent = t("review", `order_${option.value}`);
     }
     el.undo.textContent = t("review", "undo");
-    el.exportAll.textContent = t("review", "export_all");
-    el.exportChanged.textContent = t("review", "export_changed");
-    el.exportShown.textContent = t("review", "export_shown");
-    el.exportHint.textContent = t("review", "export_hint");
+    el.exportOpen.textContent = t("review", "export_open");
     el.keys.textContent = t("review", "keys");
     for (const button of el.views.querySelectorAll("[data-view]")) {
         button.textContent = t("review", `view_${button.dataset.view}`);
     }
-    el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    el.mediaLink.textContent = folderLabel();
     el.copyOpen.textContent = t("review", "copy_open");
     renderMediaStatus();
     renderRecall();
     renderCopy();
+    renderExport();
     if (!table) el.empty.textContent = t("review", "empty");
     if (session) render();
 }
@@ -307,8 +306,6 @@ function renderSummary(counts) {
         el.summary.append(" · ", button);
     }
     el.undo.disabled = !session.edit_count();
-    el.exportChanged.disabled = !changed;
-    el.exportShown.disabled = !shown.length;
 
     el.note.innerHTML = "";
     el.note.classList.toggle("hidden", !note);
@@ -431,10 +428,24 @@ function checkRow(facet, value, label, n, checked, muted = false) {
 
 function renderBatch() {
     if (copying?.phase === "idle") renderCopy(); // its scope follows the selection
-    el.batch.classList.toggle("hidden", !selected.size);
-    if (!selected.size) return;
+    if (exporting) renderExport();
+    // Always there, so selecting a file never moves the files below; while
+    // files stay selected only the count changes, so a species being typed
+    // survives the next click.
+    if (!selected.size) {
+        el.batch.classList.add("is-empty");
+        el.batch.textContent = t("review", "none_selected");
+        return;
+    }
+    const count = t("review", "selected", { n: fmt(selected.size) });
+    if (!el.batch.classList.contains("is-empty") && el.batch.dataset.lang === currentLang) {
+        el.batch.querySelector(".rv-batch-count").textContent = count;
+        return;
+    }
+    el.batch.classList.remove("is-empty");
+    el.batch.dataset.lang = currentLang;
     el.batch.innerHTML = `
-        <span class="rv-batch-count">${escHtml(t("review", "selected", { n: fmt(selected.size) }))}</span>
+        <span class="rv-batch-count">${escHtml(count)}</span>
         <span class="rv-batch-group">
             <span class="rv-batch-label">${escHtml(t("review", "batch_rate"))}</span>
             ${[0, 1, 2, 3, 4, 5].map((r) => `<button type="button" class="secondary rv-batch-rate" data-action="batch-rate" data-value="${r}">${r === 0 ? escHtml(t("review", "rating_none")) : r}</button>`).join("")}
@@ -768,13 +779,17 @@ function renderRecall() {
 }
 
 function afterLink() {
-    el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
+    el.mediaLink.textContent = folderLabel();
     renderCopy();
     renderMediaStatus();
     renderRecall();
     clearViewerUrls();
     render();
 }
+
+// "Change media folder" only once a folder is linked; media from Waxbill
+// come from no folder yet.
+const folderLabel = () => t("review", ["folder", "upload"].includes(media.sourceKind()) ? "media_relink" : "media_link");
 
 function renderMediaStatus() {
     const r = mediaReport;
@@ -799,8 +814,14 @@ function renderMediaStatus() {
     if (r.ambiguous) text += t("review", "media_ambiguous", { n: fmt(r.ambiguous) });
     if (r.tied) text += " " + t("review", "media_tied", r.tied);
     if (r.shaky) text += " " + t("review", "media_shaky", { hits: r.shaky.hits, probes: r.shaky.probes });
-    if (r.remote) text += t("review", "media_bridge_keep");
     el.mediaStatus.textContent = text;
+    if (r.remote) {
+        // A quieter second line: how long these media stay available.
+        const keep = document.createElement("span");
+        keep.className = "rv-media-keep";
+        keep.textContent = t("review", "media_bridge_keep");
+        el.mediaStatus.append(keep);
+    }
     el.mediaStatus.title = r.missing.slice(0, 20).join("\n");
 }
 
@@ -916,17 +937,23 @@ function stars(record) {
 
 // Click: focus. Ctrl/Cmd-click: add or remove from the selection. Shift-click:
 // select the range from the last clicked file.
+// As in a file manager: a click selects that file alone, Ctrl (⌘) adds or
+// removes one, Shift selects the run from the last file clicked (added to
+// the selection with Ctrl as well).
 function pickAt(pos, event) {
     const i = shown[pos];
+    const toggle = event.ctrlKey || event.metaKey;
     focus = i;
     if (event.shiftKey && anchor !== null) {
+        if (!toggle) selected = new Set();
         const [a, b] = anchor < pos ? [anchor, pos] : [pos, anchor];
         for (let p = a; p <= b; p++) selected.add(shown[p]);
-    } else if (event.ctrlKey || event.metaKey) {
+    } else if (toggle) {
         if (selected.has(i)) selected.delete(i);
         else selected.add(i);
         anchor = pos;
     } else {
+        selected = new Set([i]);
         anchor = pos;
     }
     markSelection();
@@ -1336,6 +1363,48 @@ async function startCopy() {
 }
 
 // ---- export -------------------------------------------------------------------
+// One button, one panel: which files go into the table, with the counts, and
+// what serval xmp write will make of it.
+
+function exportChoices() {
+    const changed = session.changed_count();
+    const choices = [{ value: "changed", label: t("review", "export_changed", { n: fmt(changed) }), hint: t("review", "export_changed_hint"), n: changed }];
+    if (selected.size) choices.push({ value: "selected", label: t("review", "export_selected", { n: fmt(selected.size) }), n: selected.size });
+    choices.push({ value: "shown", label: t("review", "export_shown", { n: fmt(shown.length) }), n: shown.length });
+    choices.push({ value: "all", label: t("review", "export_all", { n: fmt(session.file_count()) }), n: session.file_count() });
+    return choices;
+}
+
+function renderExport() {
+    el.exportPanel.classList.toggle("hidden", !exporting || !session);
+    if (!exporting || !session) return;
+    const choices = exportChoices();
+    const usable = choices.filter((c) => c.n > 0);
+    // What was picked stays picked while it can be; otherwise the changed
+    // files when there are any, else the selection, else what is shown.
+    if (!usable.some((c) => c.value === exporting.choice)) exporting.choice = usable[0]?.value ?? null;
+    el.exportPanel.innerHTML = `
+        <p>${escHtml(t("review", "export_lead"))}</p>
+        <div class="rv-export-choices" role="radiogroup">${choices.map((c) => `
+            <label class="rv-export-choice${c.n ? "" : " is-none"}">
+                <input type="radio" name="rv-export" value="${c.value}"${c.value === exporting.choice ? " checked" : ""}${c.n ? "" : " disabled"}>
+                <span>${escHtml(c.label)}${c.hint ? `<span class="rv-hint-inline"> · ${escHtml(c.hint)}</span>` : ""}</span>
+            </label>`).join("")}
+        </div>
+        <p class="rv-hint">${escHtml(t("review", "export_note"))}</p>
+        <div class="rv-copy-buttons">
+            <button type="button" data-action="export-download"${exporting.choice ? "" : " disabled"}>${escHtml(t("review", "export_download"))}</button>
+            <button type="button" class="secondary" data-action="export-close">${escHtml(t("review", "copy_close"))}</button>
+        </div>`;
+}
+
+function downloadExport() {
+    const choice = exporting?.choice;
+    if (choice === "changed") exportTable({ scope: "changed" }, "changed");
+    else if (choice === "all") exportTable({ scope: "all" }, "edited");
+    else if (choice === "selected") exportTable({ scope: "some", files: copyScope().indices }, "selection");
+    else if (choice === "shown") exportTable({ scope: "some", files: shown }, "shown");
+}
 
 function exportTable(scope, suffix) {
     const bytes = session.export(JSON.stringify(scope));
@@ -1360,17 +1429,30 @@ function wire() {
         refresh();
     });
     el.undo.addEventListener("click", undo);
-    el.exportAll.addEventListener("click", () => exportTable({ scope: "all" }, "edited"));
-    el.exportChanged.addEventListener("click", () => exportTable({ scope: "changed" }, "changed"));
-    el.exportShown.addEventListener("click", () => exportTable({ scope: "some", files: shown }, "selection"));
-
+    // One panel at a time: opening one closes the other (unless it is copying).
+    el.exportOpen.addEventListener("click", () => {
+        exporting = exporting ? null : { choice: null };
+        if (exporting && copying?.phase !== "running") copying = null;
+        renderCopy();
+        renderExport();
+    });
     el.copyOpen.addEventListener("click", () => {
         copying = { phase: "idle" };
+        exporting = null;
         renderCopy();
+        renderExport();
+    });
+    el.exportPanel.addEventListener("change", (event) => {
+        if (event.target.name === "rv-export" && exporting) exporting.choice = event.target.value;
     });
     el.section.addEventListener("click", (event) => {
         const action = event.target.closest("[data-action]")?.dataset.action;
         if (action === "copy-start") startCopy();
+        if (action === "export-download") downloadExport();
+        if (action === "export-close") {
+            exporting = null;
+            renderExport();
+        }
         if (action === "copy-cancel") copying?.controller?.abort();
         if (action === "copy-close") {
             copying = null;
@@ -1473,7 +1555,13 @@ function wire() {
     });
     el.grid.addEventListener("click", (event) => {
         const tile = event.target.closest(".rv-tile");
-        if (!tile) return;
+        if (!tile) {
+            if (selected.size && !(event.ctrlKey || event.metaKey || event.shiftKey)) {
+                selected = new Set();
+                markSelection();
+            }
+            return;
+        }
         const control = event.target.closest("[data-action]");
         if (control) {
             focus = Number(tile.dataset.i);
@@ -1604,6 +1692,12 @@ function onKey(event) {
         undo();
         return;
     }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && viewing === null) {
+        event.preventDefault();
+        selected = new Set(shown);
+        markSelection();
+        return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key;
     if (viewing !== null) {
@@ -1643,7 +1737,14 @@ function onKey(event) {
     event.preventDefault();
     const next = pos < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, pos + step));
     focus = shown[next];
-    anchor = next;
+    // The selection moves with the cursor; Shift stretches it from the anchor.
+    if (event.shiftKey && anchor !== null) {
+        const [a, b] = anchor < next ? [anchor, next] : [next, anchor];
+        selected = new Set(shown.slice(a, b + 1));
+    } else {
+        selected = new Set([focus]);
+        anchor = next;
+    }
     if (view === "grid") {
         grid.reveal(next);
     } else if (Math.floor(next / PAGE_SIZE) !== page) {

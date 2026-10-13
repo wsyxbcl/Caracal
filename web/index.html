@@ -249,7 +249,7 @@
                         type="button"
                         role="tab"
                     >
-                        Review
+                        Media
                     </button>
                 </div>
 
@@ -531,10 +531,16 @@
                 </section>
 
                 <section class="panel hidden" id="section-review">
-                    <h2 id="review-title">Review and edit</h2>
+                    <h2 id="review-title">Media</h2>
                     <p id="review-copy"></p>
                     <div class="placeholder" id="review-empty"></div>
                     <div class="hidden" id="review-body">
+                        <div class="rv-media">
+                            <button class="secondary" id="review-media-link" type="button"></button>
+                            <button class="secondary hidden" id="review-media-recall" type="button"></button>
+                            <p class="rv-media-status" id="review-media-status" aria-live="polite"></p>
+                            <input type="file" id="review-folder-input" webkitdirectory multiple hidden />
+                        </div>
                         <div class="rv-bar">
                             <p class="rv-summary" id="review-summary" aria-live="polite"></p>
                             <div class="rv-actions">
@@ -551,25 +557,17 @@
                                     <button type="button" class="secondary" data-view="table"></button>
                                 </div>
                                 <button class="secondary" id="review-undo" type="button"></button>
-                                <button class="secondary" id="review-export-shown" type="button"></button>
-                                <button class="secondary" id="review-export-changed" type="button"></button>
-                                <button id="review-export-all" type="button"></button>
+                                <button class="secondary" id="review-copy-open" type="button"></button>
+                                <button id="review-export-open" type="button"></button>
                             </div>
                         </div>
-                        <div class="rv-media">
-                            <button class="secondary" id="review-media-link" type="button"></button>
-                            <button class="secondary hidden" id="review-media-recall" type="button"></button>
-                            <p class="rv-media-status" id="review-media-status" aria-live="polite"></p>
-                            <button class="secondary" id="review-copy-open" type="button"></button>
-                            <input type="file" id="review-folder-input" webkitdirectory multiple hidden />
-                        </div>
                         <div class="rv-copy hidden" id="review-copy-panel" aria-live="polite"></div>
+                        <div class="rv-copy hidden" id="review-export-panel"></div>
                         <p class="rv-note hidden" id="review-note"></p>
-                        <p class="rv-hint" id="review-export-hint"></p>
                         <div class="rv-layout">
                             <div class="rv-filters" id="review-filters"></div>
                             <div class="rv-main">
-                                <div class="rv-batch hidden" id="review-batch"></div>
+                                <div class="rv-batch" id="review-batch"></div>
                                 <div class="rv-grid hidden" id="review-grid" tabindex="0"></div>
                                 <div class="table-wrap" id="review-table">
                                     <table class="rv-table" id="review-list"></table>

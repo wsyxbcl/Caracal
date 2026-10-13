@@ -1306,11 +1306,19 @@ tbody tr:hover {
     flex-wrap: wrap;
     align-items: center;
     gap: 10px 16px;
+    min-height: 54px;
     margin-bottom: 10px;
     padding: 9px 12px;
     border: 1px solid var(--accent-border);
     border-radius: var(--radius-sm);
     background: var(--accent-soft);
+}
+/* Nothing selected: the same box, quiet, saying how selecting works. */
+.rv-batch.is-empty {
+    border-color: var(--line);
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.9rem;
 }
 .rv-batch-count {
     font-weight: 600;
@@ -1467,7 +1475,9 @@ tbody tr:hover {
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
-    margin-top: 10px;
+    margin: 4px 0 14px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
 }
 .rv-media-status {
     margin: 0;
@@ -1477,8 +1487,10 @@ tbody tr:hover {
 .rv-media-status.is-problem {
     color: var(--accent-strong);
 }
-#review-copy-open {
-    margin-left: auto;
+.rv-media-keep {
+    display: block;
+    color: var(--muted);
+    font-size: 0.85rem;
 }
 .rv-copy {
     margin-top: 10px;
@@ -1503,6 +1515,31 @@ tbody tr:hover {
     display: block;
     width: 100%;
     margin: 0 0 10px;
+}
+.rv-export-choices {
+    display: grid;
+    gap: 6px;
+    margin: 0 0 8px;
+}
+.rv-export-choice {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    cursor: pointer;
+    /* a sentence, not a form caption */
+    font-size: 0.95rem;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ink);
+}
+.rv-export-choice.is-none {
+    color: var(--muted);
+    cursor: default;
+}
+.rv-hint-inline {
+    color: var(--muted);
+    font-size: 0.85rem;
 }
 .rv-copy-buttons {
     display: flex;
