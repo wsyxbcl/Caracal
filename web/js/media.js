@@ -196,7 +196,12 @@ export async function fileOf(path) {
         const blob = await (await fetchRemote(path)).blob();
         return new File([blob], path.split(/[\\/]/).pop(), { type: blob.type });
     }
-    return (await ask(anyWorker(), { kind: "file", path })).file;
+    try {
+        return (await ask(anyWorker(), { kind: "file", path })).file;
+    } catch (error) {
+        // The folder has no such file or folder: said the same way for every source.
+        throw /^(file|dir) not found/.test(error.message) ? new Error("missing") : error;
+    }
 }
 
 // ---- thumbnails ---------------------------------------------------------------
