@@ -187,7 +187,8 @@ impl Records {
                 let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
                 all.push(Record {
                     media,
-                    video: matches!(extension.as_str(), "mp4" | "mov" | "avi"),
+                    // The same list as the web side's media.js VIDEO_RE.
+                    video: matches!(extension.as_str(), "mp4" | "mov" | "avi" | "m4v" | "mkv"),
                     name,
                     folder: String::new(),
                     deployment: String::new(),
@@ -605,6 +606,12 @@ mod tests {
         assert_eq!(r.all.len(), 2);
         assert_eq!(r.all[0].current.species(), ["Fox", "Hare"]);
         assert!(r.all[1].video);
+    }
+
+    #[test]
+    fn every_video_extension_the_viewer_knows_is_a_video() {
+        let r = records("path,species\n/d/a.mp4,Fox\n/d/b.MOV,Fox\n/d/c.avi,Fox\n/d/d.m4v,Fox\n/d/e.mkv,Fox\n/d/f.jpg,Fox\n");
+        assert_eq!(r.all.iter().map(|x| x.video).collect::<Vec<_>>(), [true, true, true, true, true, false]);
     }
 
     #[test]
