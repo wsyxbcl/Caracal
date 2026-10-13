@@ -306,16 +306,26 @@ impl Records {
                 if let Some(column) = individual_at {
                     cells[column] = pair.individual.clone();
                 }
-                // Count, sex and body part belong to one observation: take them
-                // from the original row with this pair, else leave them empty.
-                let source = record.rows.iter().copied().find(|&r| {
-                    table.cell(r, Some(columns.species)) == pair.species
-                        && table.cell(r, columns.individual) == pair.individual
-                });
-                for &column in &columns.observation {
-                    cells[column] = source.map(|r| table.cell(r, Some(column)).to_string()).unwrap_or_default();
+                // Count, sex and body part belong to one observation: each
+                // original row with this pair keeps its own (a male and a
+                // female of one species are two rows); a new pair has none.
+                let sources: Vec<usize> = record
+                    .rows
+                    .iter()
+                    .copied()
+                    .filter(|&r| {
+                        table.cell(r, Some(columns.species)) == pair.species
+                            && table.cell(r, columns.individual) == pair.individual
+                    })
+                    .collect();
+                let sources: Vec<Option<usize>> =
+                    if sources.is_empty() { vec![None] } else { sources.into_iter().map(Some).collect() };
+                for source in sources {
+                    for &column in &columns.observation {
+                        cells[column] = source.map(|r| table.cell(r, Some(column)).to_string()).unwrap_or_default();
+                    }
+                    lines.push(cells.iter().map(|cell| quote(cell)).collect::<Vec<_>>().join(","));
                 }
-                lines.push(cells.iter().map(|cell| quote(cell)).collect::<Vec<_>>().join(","));
             }
         }
         table.write(&added, lines)
@@ -351,6 +361,25 @@ mod tests {
         let (r, _) = load(TAGS);
         assert_eq!(r.export(&Scope::All), TAGS);
         assert_eq!(rows(&r.export(&Scope::Changed)), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn rows_sharing_a_pair_keep_their_own_observations() {
+        // Two observations of one species with no individual (a male and a
+        // female): rating the file must not fold them into one row.
+        let text = "path,species,individual,count,sex,rating\r\n\
+            /d/a.jpg,Fox,,2,Male,3\r\n\
+            /d/a.jpg,Fox,,5,Female,3\r\n";
+        let (mut r, mut h) = load(text);
+        let a = file(&r, "a.jpg");
+        r.apply(&mut h, Edit::Rating { files: vec![a.clone()], rating: 4 }).unwrap();
+        assert_eq!(rows(&r.export(&Scope::Changed)), ["/d/a.jpg,Fox,,2,Male,4", "/d/a.jpg,Fox,,5,Female,4"]);
+        // Adding a species keeps both and adds one row for the new pair.
+        r.apply(&mut h, Edit::AddSpecies { files: vec![a], species: "Pika".into() }).unwrap();
+        assert_eq!(
+            rows(&r.export(&Scope::Changed)),
+            ["/d/a.jpg,Fox,,2,Male,4", "/d/a.jpg,Fox,,5,Female,4", "/d/a.jpg,Pika,,,,4"]
+        );
     }
 
     #[test]
