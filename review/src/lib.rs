@@ -3,6 +3,7 @@
 
 #[path = "../../src/deploy_path.rs"]
 mod deploy_path;
+pub mod copy_name;
 pub mod edit;
 pub mod media_path;
 pub mod records;

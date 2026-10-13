@@ -20,6 +20,12 @@ pub struct ReviewSession {
 }
 
 #[derive(Serialize)]
+struct CopyName<'a> {
+    media: &'a str,
+    name: String,
+}
+
+#[derive(Serialize)]
 struct RecordView<'a> {
     index: usize,
     media: &'a str,
@@ -97,6 +103,17 @@ impl ReviewSession {
             })
             .collect();
         json(&views)
+    }
+
+    /// For copying files into one folder: each file's path and the name it
+    /// gets there, from its tags as edited (copy_name.rs).
+    pub fn copy_names_json(&self, indices: &[u32]) -> String {
+        let names: Vec<CopyName> = indices
+            .iter()
+            .filter_map(|&i| self.records.all.get(i as usize))
+            .map(|r| CopyName { media: &r.media, name: crate::copy_name::copy_name(r) })
+            .collect();
+        json(&names)
     }
 
     /// Values seen in the table, most used first: "species" or "individual".
