@@ -15,16 +15,6 @@ import {
 } from "./time.js";
 import { csvCell, escAttr, escHtml } from "./util.js";
 
-export const navLinks = {
-    controls: document.getElementById("nav-controls"),
-    overview: document.getElementById("nav-overview"),
-    detail: document.getElementById("nav-detail"),
-    inventory: document.getElementById("nav-inventory"),
-    species: document.getElementById("nav-species"),
-    activity: document.getElementById("nav-activity"),
-    map: document.getElementById("nav-map"),
-};
-
 // Static text for the species-analysis panel (kept in one place so both
 // languages stay in sync).
 export function applySpeciesText() {
@@ -119,7 +109,6 @@ export const spEl = {
 };
 export const TIME_SECTIONS = [
     "time-scope",
-    "controls-panel",
     "section-overview",
     "section-detail",
     "section-hours",
@@ -163,14 +152,12 @@ function restoreFullExplorer() {
 export function enterTime() {
     restoreFullExplorer();
     selectedSpecies = null;
-    syncHeaderNav(false);
     enterTimeMode();
 }
 
 export function enterSpecies() {
     restoreFullExplorer();
     selectedSpecies = null;
-    syncHeaderNav(true);
     renderSpecies();
 }
 
@@ -200,24 +187,6 @@ async function enterTimeMode() {
     } else {
         showTimePlaceholders();
     }
-}
-
-// The section nav points at time-analysis sections; swap it to the
-// species sections in species mode. The species sections stay visible
-// (with a prompt until a species is picked), so these links are always
-// available for navigation — Map only when the CSV has coordinates.
-export function syncHeaderNav(species) {
-    const mapAvailable =
-        state.explorer &&
-        typeof state.explorer.map_available === "function" &&
-        state.explorer.map_available();
-    navLinks.controls.hidden = species;
-    navLinks.overview.hidden = species;
-    navLinks.detail.hidden = species;
-    navLinks.inventory.hidden = species;
-    navLinks.species.hidden = !species;
-    navLinks.activity.hidden = !species;
-    navLinks.map.hidden = !species || !mapAvailable;
 }
 
 export function initSpeciesMode() {
@@ -527,7 +496,6 @@ export function renderSpecies() {
     renderSpeciesTable();
     renderSpeciesActivity(); // keep the per-species insights in sync with filters
     renderSpeciesMap();
-    syncHeaderNav(true); // Activity/Map links follow their sections' visibility
 }
 
 function renderSpeciesTable() {
@@ -646,7 +614,6 @@ function selectSpeciesRow(name) {
     renderSpeciesTable();
     renderSpeciesActivity();
     renderSpeciesMap();
-    syncHeaderNav(true); // Activity/Map links appear with the selection
 }
 
 // In-page per-species insight: overall activity by hour, updated on select.
@@ -899,7 +866,6 @@ function openSpeciesTime() {
     showMode("time");
     // This view is already scoped to one species — no collection scope.
     timeScopeSection.classList.add("hidden");
-    syncHeaderNav(false); // showing this species' time views → time nav
     populateControls();
     renderAll();
     document

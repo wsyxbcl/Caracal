@@ -39,17 +39,33 @@
                     />
                     <span class="brand-word">Caracal</span>
                 </a>
-                <nav class="site-nav" aria-label="Sections">
-                    <a href="#controls-panel" id="nav-controls">Controls</a>
-                    <a href="#section-overview" id="nav-overview">Overview</a>
-                    <a href="#section-detail" id="nav-detail">Detail</a>
-                    <a href="#section-inventory" id="nav-inventory"
-                        >Deployments table</a
+                <div class="mode-switch" id="mode-switch" role="tablist" aria-label="Modes">
+                    <button
+                        class="mode-tab is-active"
+                        id="mode-time"
+                        type="button"
+                        role="tab"
                     >
-                    <a href="#section-species" id="nav-species" hidden>Species</a>
-                    <a href="#species-activity" id="nav-activity" hidden>Activity</a>
-                    <a href="#species-map-section" id="nav-map" hidden>Map</a>
-                </nav>
+                        Time analysis
+                    </button>
+                    <button
+                        class="mode-tab"
+                        id="mode-species"
+                        type="button"
+                        role="tab"
+                        disabled
+                    >
+                        Species analysis
+                    </button>
+                    <button
+                        class="mode-tab"
+                        id="mode-review"
+                        type="button"
+                        role="tab"
+                    >
+                        Media
+                    </button>
+                </div>
                 <div class="header-controls">
                     <button class="header-btn" id="header-upload" type="button">
                         Upload
@@ -136,7 +152,6 @@
                 <p class="intro-lede" id="intro-lede"></p>
                 <div class="intro-tags">
                     <span class="tag tag-accent" id="intro-offline"></span>
-                    <span class="tag" id="intro-tech"></span>
                 </div>
             </section>
             <div class="stack">
@@ -225,34 +240,6 @@
                     </div>
                 </section>
 
-                <div class="mode-switch hidden" id="mode-switch" role="tablist">
-                    <button
-                        class="mode-tab is-active"
-                        id="mode-time"
-                        type="button"
-                        role="tab"
-                    >
-                        Time analysis
-                    </button>
-                    <button
-                        class="mode-tab"
-                        id="mode-species"
-                        type="button"
-                        role="tab"
-                        disabled
-                    >
-                        Species analysis
-                    </button>
-                    <button
-                        class="mode-tab"
-                        id="mode-review"
-                        type="button"
-                        role="tab"
-                    >
-                        Media
-                    </button>
-                </div>
-
                 <section class="panel hidden" id="time-scope">
                     <div class="toolbar">
                         <div class="control">
@@ -267,14 +254,14 @@
                     <p class="footnote" id="time-scope-hint"></p>
                 </section>
 
-                <section class="panel hidden" id="controls-panel">
-                    <h2 id="controls-title">Controls</h2>
-                    <p id="controls-copy">
-                        These controls rerun the Rust aggregation and Charton
-                        rendering inside the WASM module, then swap in fresh SVG
-                        output.
+                <section class="panel" id="section-overview">
+                    <h2 id="overview-title">Overview heatmap</h2>
+                    <p id="overview-copy">
+                        Deployment × time overview. Empty cells are forced to
+                        white, and the crowded date axis is thinned after SVG
+                        generation.
                     </p>
-                    <div class="toolbar">
+                    <div class="toolbar hidden" id="controls-panel">
                         <div
                             class="control hidden"
                             id="path-level-control"
@@ -295,25 +282,8 @@
                                 <option value="month" selected>month</option>
                             </select>
                         </div>
-                        <div class="control" style="min-width: 360px">
-                            <label
-                                for="deployment-select"
-                                id="deployment-select-label"
-                                >Detail deployment</label
-                            >
-                            <select id="deployment-select"></select>
-                        </div>
                     </div>
                     <p class="footnote hidden" id="path-level-hint"></p>
-                </section>
-
-                <section class="panel" id="section-overview">
-                    <h2 id="overview-title">Overview heatmap</h2>
-                    <p id="overview-copy">
-                        Deployment × time overview. Empty cells are forced to
-                        white, and the crowded date axis is thinned after SVG
-                        generation.
-                    </p>
                     <div class="chart-frame" id="overview-frame">
                         <div class="placeholder" id="overview-placeholder">
                             Upload a CSV to render the overview heatmap.
@@ -330,6 +300,16 @@
                             vertical axis. Still images are nudged slightly
                             up-left and videos down-right for readability.
                         </p>
+                        <div class="toolbar">
+                            <div class="control" style="min-width: 260px">
+                                <label
+                                    for="deployment-select"
+                                    id="deployment-select-label"
+                                    >Detail deployment</label
+                                >
+                                <select id="deployment-select"></select>
+                            </div>
+                        </div>
                         <div class="chart-frame" id="detail-frame">
                             <div class="placeholder" id="detail-placeholder">
                                 Upload a CSV to render the detail media plot.
@@ -379,7 +359,8 @@
                 </section>
 
                 <!-- maze-stats: species analysis (hidden until you switch mode) -->
-                <section class="panel species-only hidden" id="section-species">
+                <section class="stack species-only hidden" id="section-species">
+                    <div class="panel">
                     <h2 id="species-section-title">Species analysis</h2>
                     <p id="species-section-copy">
                         Per-species counts from the same CSV — filter by
@@ -497,13 +478,11 @@
                         </button>
                     </div>
                     <div class="table-wrap" id="species-table-wrap"></div>
+                    </div>
 
-                    <div class="species-insight hidden" id="species-activity">
-                        <h3 id="species-activity-title">Activity by hour</h3>
-                        <p
-                            class="species-insight-copy"
-                            id="species-activity-copy"
-                        >
+                    <div class="panel hidden" id="species-activity">
+                        <h2 id="species-activity-title">Activity by hour</h2>
+                        <p id="species-activity-copy">
                             Independent events by hour of day for the selected
                             species (all deployments combined); each event
                             counted once, at its first detection.
@@ -514,12 +493,9 @@
                         ></div>
                     </div>
 
-                    <div
-                        class="species-insight hidden"
-                        id="species-map-section"
-                    >
-                        <h3 id="species-map-title">RAI map (5 km grid)</h3>
-                        <p class="species-insight-copy" id="species-map-copy">
+                    <div class="panel hidden" id="species-map-section">
+                        <h2 id="species-map-title">RAI map (5 km grid)</h2>
+                        <p id="species-map-copy">
                             Relative Abundance Index = events ÷ camera-days ×
                             100, summed into 5 km cells. Needs
                             <span class="mono">latitude</span>,
@@ -583,6 +559,9 @@
                     </div>
                 </section>
             </div>
+            <footer class="site-footer">
+                <span id="intro-tech"></span>
+            </footer>
         </main>
 
         <div class="fullscreen-shell" id="fullscreen-shell" aria-hidden="true">

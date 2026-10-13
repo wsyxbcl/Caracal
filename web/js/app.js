@@ -22,10 +22,8 @@ import {
     enterTime,
     initSpeciesMode,
     inSpeciesMode,
-    navLinks,
     renderSpecies,
     spEl,
-    syncHeaderNav,
     TIME_SECTIONS,
     timeChartsRenderable,
     updateOpenTimeButton,
@@ -99,8 +97,6 @@ const reloadSourceButton = document.getElementById("reload-source");
 const reloadTitle = document.getElementById("reload-title");
 const headerUpload = document.getElementById("header-upload");
 const headerReload = document.getElementById("header-reload");
-const controlsTitle = document.getElementById("controls-title");
-const controlsCopy = document.getElementById("controls-copy");
 const bucketSelectLabel = document.getElementById(
     "bucket-select-label",
 );
@@ -211,13 +207,6 @@ function applyStaticText() {
     introLede.textContent = t("static", "intro_lede");
     introOffline.textContent = t("static", "intro_offline");
     introTech.textContent = t("static", "intro_tech");
-    navLinks.controls.textContent = t("static", "nav_controls");
-    navLinks.overview.textContent = t("static", "nav_overview");
-    navLinks.detail.textContent = t("static", "nav_detail");
-    navLinks.inventory.textContent = t("static", "nav_inventory");
-    navLinks.species.textContent = t("static", "nav_species");
-    navLinks.activity.textContent = t("static", "nav_activity");
-    navLinks.map.textContent = t("static", "nav_map");
     document.getElementById("time-project-label").textContent = t("static", "time_project");
     document.getElementById("time-collection-label").textContent = t("static", "time_collection");
     timeScopeHint.textContent = t("static", "time_scope_hint");
@@ -234,9 +223,6 @@ function applyStaticText() {
     reloadTitle.textContent = t("static", "reload_source");
     headerUpload.textContent = t("static", "header_upload");
     headerReload.textContent = t("static", "header_reload");
-    controlsTitle.textContent = t("static", "controls_title");
-    controlsCopy.textContent = t("static", "controls_copy");
-    controlsCopy.hidden = !controlsCopy.textContent.trim();
     bucketSelectLabel.textContent = t("static", "bucket_label");
     deploymentSelectLabel.textContent = t(
         "static",
@@ -693,8 +679,7 @@ async function enterAnalysis(id) {
             reportLoadError(error);
             return;
         }
-        if (id === "time") syncHeaderNav(false);
-        else await setMode(id);
+        if (id !== "time") await setMode(id);
         return;
     }
     if (!currentTable) return;
@@ -703,8 +688,6 @@ async function enterAnalysis(id) {
 
 async function enterReview() {
     setHash(linkHash("review"));
-    // Review is one panel: its header carries no section links.
-    for (const link of Object.values(navLinks)) link.hidden = true;
     try {
         reviewModule ??= await import("./review.js");
         await reviewModule.open(currentTable);

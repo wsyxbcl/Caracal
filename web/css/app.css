@@ -60,6 +60,14 @@ main {
     margin: 20px auto 56px;
 }
 
+.site-footer {
+    margin-top: 40px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.8rem;
+}
+
 .sr-only {
     position: absolute;
     width: 1px;
@@ -114,29 +122,11 @@ main {
     white-space: nowrap;
 }
 
-.site-nav {
-    display: none;
-    justify-self: center;
-    gap: clamp(1rem, 2.5vw, 1.9rem);
-    font-size: 0.9rem;
-}
-
-.site-nav a {
-    color: var(--muted);
-    text-decoration: none;
-    transition: color 0.15s ease;
-}
-
 /* Controls a table has no use for are hidden with the attribute; layout
    rules that set display would otherwise show them. */
 .toolbar[hidden],
-.control[hidden],
-.site-nav a[hidden] {
+.control[hidden] {
     display: none;
-}
-
-.site-nav a:hover {
-    color: var(--ink);
 }
 
 .header-controls {
@@ -253,9 +243,31 @@ the language select, then the GitHub link. */
     display: block;
 }
 
-@media (min-width: 52rem) {
-    .site-nav {
-        display: flex;
+/* Narrow screens: the mode tabs take a row of their own under the brand. */
+@media (max-width: 52rem) {
+    .header-inner {
+        height: auto;
+        grid-template-columns: 1fr auto;
+        grid-template-areas:
+            "brand controls"
+            "modes modes";
+        row-gap: 0;
+        padding-top: 4px;
+    }
+    .brand {
+        grid-area: brand;
+    }
+    .header-controls {
+        grid-area: controls;
+    }
+    .site-header .mode-switch {
+        grid-area: modes;
+        justify-self: stretch;
+        justify-content: space-around;
+    }
+    .mode-tab,
+    .mode-tab:hover:not(:disabled) {
+        padding: 4px 2px 6px;
     }
 }
 
@@ -359,6 +371,11 @@ h2 {
     display: grid;
     gap: 18px;
     margin-top: 20px;
+}
+/* A mode made of several cards (Species) sits in the page's stack without
+   adding a gap of its own. */
+.stack .stack {
+    margin-top: 0;
 }
 
 .grid {
@@ -879,30 +896,40 @@ tbody tr:hover {
     height: calc(94vh - 20px);
     min-width: 0;
 }
-/* maze-stats: species analysis */
+/* The modes, in the header's middle: quiet text tabs, the current one
+   underlined in the accent. */
 .mode-switch {
+    justify-self: center;
     display: flex;
-    gap: 6px;
-    margin: 8px 0 18px;
+    align-self: stretch;
+    gap: clamp(0.75rem, 2.5vw, 2rem);
 }
-.mode-tab {
+.mode-tab,
+.mode-tab:hover:not(:disabled) {
     font: inherit;
+    font-size: 0.95rem;
     font-weight: 600;
-    padding: 8px 16px;
-    border: 1px solid var(--line);
-    background: var(--card);
+    padding: 0 2px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: none;
     color: var(--muted);
-    border-radius: var(--radius-sm);
     cursor: pointer;
 }
-.mode-tab.is-active {
-    color: var(--accent);
-    border-color: var(--accent);
+.mode-tab:hover:not(:disabled) {
+    color: var(--ink);
+}
+.mode-tab.is-active,
+.mode-tab.is-active:hover:not(:disabled) {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
 }
 .mode-tab:disabled {
     opacity: 0.4;
     cursor: not-allowed;
 }
+/* maze-stats: species analysis */
 .chip-multiselect {
     display: flex;
     flex-wrap: wrap;
@@ -1081,19 +1108,6 @@ tbody tr:hover {
 #species-table-wrap td.sci {
     font-style: italic;
     color: var(--muted);
-}
-.species-insight {
-    margin-top: 24px;
-    border-top: 1px solid var(--line);
-    padding-top: 16px;
-}
-.species-insight h3 {
-    margin: 0 0 4px;
-}
-.species-insight-copy {
-    color: var(--muted);
-    font-size: 0.85rem;
-    margin: 0 0 10px;
 }
 #species-map {
     height: 480px;
