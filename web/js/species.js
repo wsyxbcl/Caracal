@@ -723,14 +723,14 @@ function renderSpeciesMap() {
         speciesMap = L.map("species-map", {
             scrollWheelZoom: true,
         });
-        L.tileLayer(
-            "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-            {
-                attribution: "© OpenStreetMap · © CARTO",
-                maxZoom: 19,
-                subdomains: "abcd",
-            },
-        ).addTo(speciesMap);
+        // OpenStreetMap's own tiles: no key (CARTO's now want one and
+        // answer every tile with "API KEY REQUIRED"); light use with the
+        // attribution is within its tile policy.
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution:
+                '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+            maxZoom: 19,
+        }).addTo(speciesMap);
         speciesMap.setView([35, 101], 5);
     }
     setTimeout(() => speciesMap.invalidateSize(), 30); // the section was just shown
