@@ -39,6 +39,7 @@ const el = {
     filters: document.getElementById("review-filters"),
     batch: document.getElementById("review-batch"),
     mediaLink: document.getElementById("review-media-link"),
+    mediaRecall: document.getElementById("review-media-recall"),
     mediaStatus: document.getElementById("review-media-status"),
     folderInput: document.getElementById("review-folder-input"),
     views: document.getElementById("review-views"),
@@ -79,6 +80,7 @@ let link = null; // the media source to reuse for the next table: { kind, handle
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
 let linking = 0; // counts links started: a newer one makes an older one in flight stale
+let recall = null; // a folder linked on an earlier visit, waiting for a click to allow it again
 let buildMs = null; // how long the last table took to read, for the benchmark
 
 function readView() {
@@ -238,6 +240,7 @@ export function applyText() {
     }
     el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
     renderMediaStatus();
+    renderRecall();
     if (!table) el.empty.textContent = t("review", "empty");
     if (session) render();
 }
@@ -570,6 +573,7 @@ async function chooseFolder() {
     pickerOpen = true;
     try {
         const handle = await window.showDirectoryPicker({ id: "caracal-media", mode: "read" });
+        recall = null;
         link = { kind: "folder", handle, label: handle.name };
         await linkFolder(handle);
     } catch (error) {
@@ -636,6 +640,7 @@ async function linkFolder(handle) {
         shaky: aligned.hits < aligned.probes ? aligned : null,
         tied: aligned.tiedWith ? { n: aligned.tiedWith.length, path: label } : null,
     };
+    if (mediaReport.found) media.rememberFolder(handle);
     afterLink();
 }
 
@@ -668,14 +673,59 @@ function linkUpload(files, label) {
 
 // A new table (or deployment level) keeps the folder already linked.
 async function relink() {
-    if (!link) return;
+    if (!link) return recallFolder();
     if (link.kind === "folder") await linkFolder(link.handle);
     else linkUpload(link.files, link.label);
+}
+
+// The folder linked last time: linked straight away while the browser still
+// allows reading it, else offered as one click (asking needs a click).
+async function recallFolder() {
+    if (!window.showDirectoryPicker) return;
+    const handle = await media.rememberedFolder();
+    if (!handle || link) return;
+    let state;
+    try {
+        state = await handle.queryPermission({ mode: "read" });
+    } catch {
+        return;
+    }
+    if (link) return; // picked by hand meanwhile
+    if (state === "granted") {
+        link = { kind: "folder", handle, label: handle.name };
+        await linkFolder(handle);
+    } else if (state === "prompt") {
+        recall = handle;
+        renderRecall();
+    }
+}
+
+async function useRecalled() {
+    const handle = recall;
+    recall = null;
+    renderRecall();
+    if (!handle) return;
+    let state = "denied";
+    try {
+        state = await handle.requestPermission({ mode: "read" });
+    } catch {
+        /* treated as refused */
+    }
+    if (state !== "granted" || link) return;
+    link = { kind: "folder", handle, label: handle.name };
+    await linkFolder(handle);
+}
+
+function renderRecall() {
+    const offer = recall && !media.linked();
+    el.mediaRecall.classList.toggle("hidden", !offer);
+    if (offer) el.mediaRecall.textContent = t("review", "media_recall", { name: recall.name });
 }
 
 function afterLink() {
     el.mediaLink.textContent = t("review", media.linked() ? "media_relink" : "media_link");
     renderMediaStatus();
+    renderRecall();
     clearViewerUrls();
     render();
 }
@@ -1296,6 +1346,7 @@ function wire() {
         renderItems();
     });
     el.mediaLink.addEventListener("click", chooseFolder);
+    el.mediaRecall.addEventListener("click", useRecalled);
     el.folderInput.addEventListener("change", () => {
         const files = [...(el.folderInput.files || [])];
         el.folderInput.value = "";

@@ -241,3 +241,51 @@ export function forget() {
     cache.clear();
     cacheBytes = 0;
 }
+
+// ---- the folder linked last time --------------------------------------------------
+// Chrome and Edge can keep a folder handle in IndexedDB, so the next visit asks
+// once (or not at all, after "allow on every visit") instead of making the
+// person find the folder again.
+const DB_NAME = "caracal-review";
+const DB_STORE = "kv";
+const FOLDER_KEY = "mediaFolder";
+
+function openDb() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore(DB_STORE);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+async function stored(mode, run) {
+    const db = await openDb();
+    try {
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction(DB_STORE, mode);
+            const request = run(tx.objectStore(DB_STORE));
+            tx.oncomplete = () => resolve(request.result);
+            tx.onerror = tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+}
+
+export async function rememberFolder(handle) {
+    try {
+        await stored("readwrite", (store) => store.put(handle, FOLDER_KEY));
+    } catch {
+        /* not kept: the folder is picked again next time */
+    }
+}
+
+export async function rememberedFolder() {
+    try {
+        const handle = await stored("readonly", (store) => store.get(FOLDER_KEY));
+        return handle?.kind === "directory" ? handle : null;
+    } catch {
+        return null;
+    }
+}
