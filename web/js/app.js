@@ -69,13 +69,6 @@ const heroTitle = document.getElementById("hero-title");
 const introLede = document.getElementById("intro-lede");
 const introOffline = document.getElementById("intro-offline");
 const introTech = document.getElementById("intro-tech");
-const metricLabelRows =
-    document.getElementById("metric-label-rows");
-const metricLabelDeployments = document.getElementById(
-    "metric-label-deployments",
-);
-const metricLabelRange =
-    document.getElementById("metric-label-range");
 const uploadTitle = document.getElementById("upload-title"); // the scoped explorer (built on demand)
 const uploadCopy = document.getElementById("upload-copy");
 const reloadNote = document.getElementById("reload-note");
@@ -85,18 +78,18 @@ const csvUploadInput = document.getElementById("csv-upload");
 const filedrop = document.getElementById("filedrop");
 const filedropText = document.getElementById("filedrop-text");
 const filedropHint = document.getElementById("filedrop-hint");
-const uploadNote = document.getElementById("upload-note");
 const currentSource = document.getElementById("current-source");
-const currentSourceLabel = document.getElementById(
-    "current-source-label",
-);
 const currentSourceName = document.getElementById(
     "current-source-name",
 );
-const reloadSourceButton = document.getElementById("reload-source");
-const reloadTitle = document.getElementById("reload-title");
+const sourceFacts = document.getElementById("source-facts");
+const dropOverlay = document.getElementById("drop-overlay");
+const dropOverlayText = document.getElementById("drop-overlay-text");
 const headerUpload = document.getElementById("header-upload");
 const headerReload = document.getElementById("header-reload");
+// A phone's header has no room for these; the table's line carries them.
+const barUpload = document.getElementById("bar-upload");
+const barReload = document.getElementById("bar-reload");
 const bucketSelectLabel = document.getElementById(
     "bucket-select-label",
 );
@@ -127,6 +120,8 @@ let pendingPathSelection = null;
 // Show a localized hint for the deployment-from-path failure, otherwise
 // the raw error message.
 function reportLoadError(error) {
+    // Counts from a table that did not open are not the table's.
+    sourceFacts.classList.add("hidden");
     const message =
         error && error.message ? error.message : String(error);
     if (message.includes("deploy-path-error")) {
@@ -161,8 +156,11 @@ function offerPathLevelSelection() {
 }
 
 function updateSourceControls() {
-    reloadSourceButton.disabled = !lastSource;
+    // Until a table is open the page is the opener alone; after, a line under
+    // the header names the table.
+    document.body.classList.toggle("has-table", Boolean(currentTable));
     headerReload.disabled = !lastSource;
+    barReload.disabled = !lastSource;
     uploadCopy.innerHTML = renderInlineMarkdown(
         t("static", "upload_copy"),
     );
@@ -174,16 +172,9 @@ function updateSourceControls() {
     }
     linkNote.classList.toggle("hidden", !incoming.table);
     if (incoming.table) linkNote.textContent = linkNoteText();
-    if (lastSourceLabel) {
-        currentSourceLabel.textContent = t(
-            "static",
-            "current_source_label",
-        );
-        currentSourceName.textContent = lastSourceLabel;
-        currentSource.classList.remove("hidden");
-    } else {
-        currentSource.classList.add("hidden");
-    }
+    const name = lastSourceLabel || currentTable?.name || "";
+    currentSourceName.textContent = name;
+    currentSource.classList.toggle("hidden", !name);
 }
 
 function setMetric(id, value) {
@@ -192,6 +183,19 @@ function setMetric(id, value) {
 
 function formatRange(start, end) {
     return t("dynamic", "range", { start, end });
+}
+
+// "129 rows · 2 deployments · 2023-02-08 to 2023-04-30" for the table's line.
+function showFacts(meta) {
+    sourceFacts.classList.remove("hidden");
+    const count = (one, many, n, display) =>
+        t("static", n === 1 ? one : many, { n: display });
+    setMetric("metric-rows", count("fact_row", "fact_rows", meta.rows, meta.rows_display));
+    setMetric(
+        "metric-deployments",
+        count("fact_deployment", "fact_deployments", meta.deployments, meta.deployments_display),
+    );
+    setMetric("metric-range", formatRange(meta.range_start, meta.range_end));
 }
 
 function applyStaticText() {
@@ -210,19 +214,17 @@ function applyStaticText() {
     document.getElementById("time-project-label").textContent = t("static", "time_project");
     document.getElementById("time-collection-label").textContent = t("static", "time_collection");
     timeScopeHint.textContent = t("static", "time_scope_hint");
-    metricLabelRows.textContent = t("static", "metric_rows");
-    metricLabelDeployments.textContent = t(
-        "static",
-        "metric_deployments",
-    );
-    metricLabelRange.textContent = t("static", "metric_range");
     uploadTitle.textContent = t("static", "upload_title");
+    filedrop.setAttribute("aria-label", t("static", "upload_title"));
     filedropText.textContent = t("static", "filedrop_text");
     filedropHint.textContent = t("static", "filedrop_hint");
-    uploadNote.textContent = t("static", "upload_note");
-    reloadTitle.textContent = t("static", "reload_source");
+    dropOverlayText.textContent = t("static", "drop_overlay");
     headerUpload.textContent = t("static", "header_upload");
     headerReload.textContent = t("static", "header_reload");
+    headerReload.title = t("static", "upload_note");
+    barUpload.textContent = headerUpload.textContent;
+    barReload.textContent = headerReload.textContent;
+    barReload.title = headerReload.title;
     bucketSelectLabel.textContent = t("static", "bucket_label");
     deploymentSelectLabel.textContent = t(
         "static",
@@ -278,11 +280,8 @@ function applyLanguage() {
     applyStaticText();
     updateSourceControls();
     refreshErrorText();
-    if (state.metadata) {
-        setMetric(
-            "metric-range",
-            formatRange(state.metadata.range_start, state.metadata.range_end),
-        );
+    if (state.metadata && !sourceFacts.classList.contains("hidden")) {
+        showFacts(state.metadata);
     }
     updateDetailText();
     if (state.metadata) {
@@ -337,12 +336,7 @@ async function loadExplorer(
         updateSourceControls();
     }
 
-    setMetric("metric-rows", light.rows_display);
-    setMetric("metric-deployments", light.deployments_display);
-    setMetric(
-        "metric-range",
-        formatRange(light.range_start, light.range_end),
-    );
+    showFacts(light);
 
     // Big multi-collection datasets: don't draw a whole-dataset overview
     // (1000+ deployments = an unusably large, slow SVG). Require a scope.
@@ -358,12 +352,7 @@ async function loadExplorer(
         timeScopeSection.classList.add("hidden");
         state.metadata = JSON.parse(nextExplorer.metadata_json());
         state.fullMetadata = state.metadata;
-        setMetric("metric-rows", state.metadata.rows_display);
-        setMetric("metric-deployments", state.metadata.deployments_display);
-        setMetric(
-            "metric-range",
-            formatRange(state.metadata.range_start, state.metadata.range_end),
-        );
+        showFacts(state.metadata);
         populateControls();
         await renderAll();
     }
@@ -382,9 +371,8 @@ function showParsingState() {
     detailFrame.innerHTML = msg;
     hourFrame.innerHTML = msg;
     if (spEl.frame) spEl.frame.innerHTML = msg;
-    setMetric("metric-rows", "…");
-    setMetric("metric-deployments", "…");
-    setMetric("metric-range", "…");
+    // The facts belong to the table being read; they return once it is.
+    sourceFacts.classList.add("hidden");
 }
 
 async function openLocalCsvFromDisk() {
@@ -469,6 +457,7 @@ async function loadTable(file, source, pathIndex = -1) {
         // Whether the table has species is known once the charts are built;
         // until then let the tab try (it falls back to Time if not).
         spEl.speciesTab.disabled = false;
+        sourceFacts.classList.add("hidden"); // counted when the charts are built
         lastSource = source;
         lastSourceLabel = file.name;
         updateSourceControls();
@@ -540,33 +529,43 @@ filedrop.addEventListener("keydown", (event) => {
         chooseCsv();
     }
 });
-for (const type of ["dragenter", "dragover"]) {
-    filedrop.addEventListener(type, (event) => {
-        event.preventDefault();
-        filedrop.classList.add("dragover");
-    });
-}
-for (const type of ["dragleave", "dragend"]) {
-    filedrop.addEventListener(type, () =>
-        filedrop.classList.remove("dragover"),
-    );
-}
-filedrop.addEventListener("drop", async (event) => {
+// A file dropped anywhere on the page opens it. Drags that start on the page
+// (an image, a selection) are not files to open. The counter keeps the
+// overlay up while the pointer crosses child elements.
+let dragDepth = 0;
+let dragFromPage = false;
+const draggingFile = (event) =>
+    !dragFromPage && [...(event.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragstart", () => {
+    dragFromPage = true;
+});
+window.addEventListener("dragend", () => {
+    dragFromPage = false;
+});
+window.addEventListener("dragenter", (event) => {
+    if (!draggingFile(event)) return;
+    dragDepth += 1;
+    dropOverlay.hidden = false;
+});
+window.addEventListener("dragleave", (event) => {
+    if (!draggingFile(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropOverlay.hidden = true;
+});
+// Without this a dropped file would navigate the browser away from the app.
+window.addEventListener("dragover", (event) => event.preventDefault());
+window.addEventListener("drop", async (event) => {
     event.preventDefault();
-    filedrop.classList.remove("dragover");
-    await loadFromFile(event.dataTransfer?.files?.[0]);
+    const open = draggingFile(event);
+    dragDepth = 0;
+    dropOverlay.hidden = true;
+    if (open) await loadFromFile(event.dataTransfer.files[0]);
 });
 
-// A file dropped outside the zone would otherwise navigate the browser
-// away from the app; swallow those drops.
-window.addEventListener("dragover", (event) =>
-    event.preventDefault(),
-);
-window.addEventListener("drop", (event) => event.preventDefault());
-
-reloadSourceButton.addEventListener("click", reloadSource);
 headerUpload.addEventListener("click", chooseCsv);
 headerReload.addEventListener("click", reloadSource);
+barUpload.addEventListener("click", chooseCsv);
+barReload.addEventListener("click", reloadSource);
 
 pathLevelSelect.addEventListener("change", async () => {
     const context = pendingPathSelection

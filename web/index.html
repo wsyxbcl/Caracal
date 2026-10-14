@@ -68,7 +68,7 @@
                 </div>
                 <div class="header-controls">
                     <button class="header-btn" id="header-upload" type="button">
-                        Upload
+                        Open table
                     </button>
                     <button
                         class="header-btn secondary"
@@ -145,7 +145,7 @@
             </div>
         </header>
         <main id="top">
-            <section class="intro">
+            <section class="intro" id="intro">
                 <h1 class="intro-title" id="hero-title">
                     Camtrap datetime visualizer
                 </h1>
@@ -155,31 +155,31 @@
                 </div>
             </section>
             <div class="stack">
-                <section class="panel" id="section-upload">
-                    <h2>
-                        <span id="upload-title">Upload CSV</span
-                        ><span class="help">
-                            <button
-                                class="help-btn"
-                                type="button"
-                                aria-label="CSV format help"
-                            >
-                                ?
-                            </button>
-                            <span
-                                class="help-bubble"
-                                id="upload-copy"
-                                role="tooltip"
-                            ></span>
-                        </span>
-                    </h2>
-                    <div class="upload-controls">
+                <section class="source" id="section-upload">
+                    <div class="panel opener" id="opener">
+                        <h2>
+                            <span id="upload-title">Open a tags.csv</span
+                            ><span class="help">
+                                <button
+                                    class="help-btn"
+                                    type="button"
+                                    aria-label="CSV format help"
+                                >
+                                    ?
+                                </button>
+                                <span
+                                    class="help-bubble"
+                                    id="upload-copy"
+                                    role="tooltip"
+                                ></span>
+                            </span>
+                        </h2>
                         <div
                             class="filedrop"
                             id="filedrop"
                             role="button"
                             tabindex="0"
-                            aria-label="Upload CSV"
+                            aria-label="Open a tags.csv"
                         >
                             <input
                                 type="file"
@@ -188,56 +188,28 @@
                                 class="sr-only"
                             />
                             <span class="filedrop-text" id="filedrop-text"
-                                >Upload CSV</span
+                                >Choose a file</span
                             >
                             <span class="filedrop-hint" id="filedrop-hint"
-                                >or drop a file here</span
+                                >or drop it anywhere on this page</span
                             >
                         </div>
-                        <button
-                            class="reload-box"
-                            id="reload-source"
-                            type="button"
-                            disabled
-                        >
-                            <span class="reload-box-title" id="reload-title"
-                                >Reload current source</span
-                            >
-                            <span
-                                class="current-source hidden"
-                                id="current-source"
-                                ><span id="current-source-label"></span>
-                                <span
-                                    class="mono"
-                                    id="current-source-name"
-                                ></span
-                            ></span>
-                            <span class="upload-note" id="upload-note"></span>
-                        </button>
-                        <p class="reload-note hidden" id="reload-note"></p>
                         <p class="reload-note hidden" id="link-note"></p>
                     </div>
+                    <p class="source-bar hidden" id="current-source">
+                        <span class="mono source-name" id="current-source-name"></span>
+                        <span class="source-facts" id="source-facts"
+                            ><span id="metric-rows"></span
+                            ><span id="metric-deployments"></span
+                            ><span id="metric-range"></span
+                        ></span>
+                        <span class="source-actions">
+                            <button class="link-button" id="bar-upload" type="button">Open table</button>
+                            <button class="link-button" id="bar-reload" type="button" disabled>Reload</button>
+                        </span>
+                    </p>
+                    <p class="reload-note hidden" id="reload-note"></p>
                     <div class="error" id="error"></div>
-                    <div class="metrics" id="metrics">
-                        <div class="metric">
-                            <span class="label" id="metric-label-rows"
-                                >Rows</span
-                            >
-                            <span class="value" id="metric-rows">-</span>
-                        </div>
-                        <div class="metric">
-                            <span class="label" id="metric-label-deployments"
-                                >Deployments</span
-                            >
-                            <span class="value" id="metric-deployments">-</span>
-                        </div>
-                        <div class="metric">
-                            <span class="label" id="metric-label-range"
-                                >Range</span
-                            >
-                            <span class="value" id="metric-range">-</span>
-                        </div>
-                    </div>
                 </section>
 
                 <section class="panel hidden" id="time-scope">
@@ -571,6 +543,10 @@
                     id="fullscreen-frame"
                 ></div>
             </div>
+        </div>
+
+        <div class="drop-overlay" id="drop-overlay" hidden>
+            <span id="drop-overlay-text">Drop to open the table</span>
         </div>
 
         <script src="./vendor/leaflet.js"></script>

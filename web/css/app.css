@@ -194,6 +194,18 @@ the language select, then the GitHub link. */
     }
 }
 
+.source-actions {
+    display: none;
+}
+
+@media (max-width: 30rem) {
+    .source-actions {
+        display: flex;
+        gap: 16px;
+        flex-basis: 100%;
+    }
+}
+
 .gh-link {
     display: inline-flex;
     align-items: center;
@@ -339,34 +351,6 @@ h2 {
     line-height: 1.55;
 }
 
-.metrics {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 12px;
-    margin-top: 18px;
-}
-
-.metric {
-    padding: 13px 15px;
-    border-radius: var(--radius-sm);
-    background: var(--bg);
-    border: 1px solid var(--line);
-}
-
-.metric .label {
-    display: block;
-    color: var(--muted);
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
-    margin-bottom: 6px;
-}
-
-.metric .value {
-    font-size: 1.15rem;
-    font-weight: 640;
-}
-
 .stack {
     display: grid;
     gap: 18px;
@@ -470,83 +454,84 @@ select {
     color: var(--ink);
 }
 
-.upload-controls {
+/* Until a table is open the page is the intro and the opener. After, one
+   line under the header names the table, and the intro steps aside. */
+.has-table .intro,
+.has-table .opener,
+body:not(.has-table) .stack > :not(#section-upload) {
+    display: none;
+}
+
+.source-bar {
     display: flex;
     flex-wrap: wrap;
-    align-items: stretch;
-    gap: 18px;
+    align-items: baseline;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0 2px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+.source-name {
+    color: var(--ink);
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.source-facts {
+    display: inline-flex;
+    flex-wrap: wrap;
+}
+
+.source-facts > span {
+    white-space: nowrap;
+}
+
+/* After each fact, so a wrapped line does not start with one. */
+.source-facts > span:not(:last-child)::after {
+    content: "·";
+    margin: 0 8px;
+}
+
+.drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    outline: 2px dashed var(--accent);
+    outline-offset: -12px;
+    pointer-events: none;
+}
+
+.drop-overlay[hidden] {
+    display: none;
+}
+
+.drop-overlay span {
+    padding: 14px 22px;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    background: var(--card);
+    color: var(--accent);
+    font-size: 1.2rem;
+    font-weight: 600;
 }
 
 .reload-note {
-    flex: 1 1 200px;
-    align-self: center;
-    margin: 0;
-    max-width: 340px;
+    margin: 12px 0 0;
+    max-width: 70ch;
     color: var(--muted);
     font-size: 0.85rem;
     line-height: 1.5;
 }
 
-.reload-box {
-    flex: 0 1 360px;
-    min-height: 108px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    text-align: center;
-    padding: 18px 22px;
-    border: 1.5px solid var(--line-strong);
-    border-radius: var(--radius);
-    background: var(--card);
-    color: var(--ink);
-    font: inherit;
-    cursor: pointer;
-    transition:
-        border-color 0.15s ease,
-        background 0.15s ease;
-}
-
-.reload-box:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-}
-
-.filedrop:focus-visible,
-.reload-box:focus-visible {
+.filedrop:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-}
-
-.reload-box:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-}
-
-.reload-box-title {
-    font-size: 1.1rem;
-    font-weight: 600;
-    color: var(--accent);
-}
-
-.upload-note {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.82rem;
-    line-height: 1.45;
-}
-
-.current-source {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.86rem;
-    line-height: 1.45;
-    word-break: break-all;
-}
-
-.current-source .mono {
-    color: var(--ink);
 }
 
 .filedrop {
@@ -556,8 +541,7 @@ select {
     justify-content: center;
     gap: 5px;
     text-align: center;
-    flex: 0 1 360px;
-    min-height: 108px;
+    min-height: 140px;
     cursor: pointer;
     padding: 22px 24px;
     border: 1.5px dashed var(--accent);
@@ -571,8 +555,7 @@ select {
         border-color 0.15s ease;
 }
 
-.filedrop:hover,
-.filedrop.dragover {
+.filedrop:hover {
     background: var(--accent-soft2);
     border-color: var(--accent-strong);
 }
