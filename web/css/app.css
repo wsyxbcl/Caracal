@@ -372,6 +372,12 @@ h2 {
     gap: 18px;
     margin-top: 20px;
 }
+
+/* A row of cards whose cards are all hidden (Time's pair, in other modes)
+   would still take a gap in the stack. */
+.stack > .grid:not(:has(> :not(.hidden))) {
+    display: none;
+}
 /* A mode made of several cards (Species) sits in the page's stack without
    adding a gap of its own. */
 .stack .stack {
