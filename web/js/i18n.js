@@ -13,9 +13,9 @@ const I18N = {
             hero_title: "Camera-trap data explorer",
             hero_copy: "",
             intro_lede:
-                "Explore camera-trap data entirely in your browser: activity over time and by hour of day; per-species counts, taxonomy filters, activity rhythms and abundance maps; and the photos and videos themselves, to view, tag and copy. Nothing leaves your device.",
+                "Explore camera-trap data entirely in your browser: activity over time and by hour of day; per-species counts, taxonomy filters, activity rhythms and abundance maps; and the photos and videos themselves, to view, tag and copy.",
             intro_offline:
-                "100% offline — your CSV never leaves your device",
+                "Your data never leaves this computer",
             intro_tech: "Rust · WASM · Charton · Polars",
             time_project: "Project",
             time_collection: "Collection",
@@ -311,8 +311,8 @@ const I18N = {
             hero_title: "红外相机数据分析",
             hero_copy: "",
             intro_lede:
-                "在浏览器中离线分析红外相机数据：时间活动与每日节律；物种统计、分类筛选、活动节律与相对多度分布图；以及照片和视频本身，可查看、标注和复制。数据不离开本地设备。",
-            intro_offline: "100% 离线，CSV 不会离开你的设备",
+                "在浏览器中分析红外相机数据：时间活动与每日节律；物种统计、分类筛选、活动节律与相对多度分布图；以及照片和视频本身，可查看、标注和复制。",
+            intro_offline: "数据不离开本机",
             intro_tech: "Rust · WASM · Charton · Polars",
             time_project: "项目",
             time_collection: "Collection",
