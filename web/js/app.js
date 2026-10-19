@@ -117,42 +117,81 @@ let lastAttempt = null;
 // auto-derivation (no explorer loaded yet); cleared on any success.
 let pendingPathSelection = null;
 
-// Show a localized hint for the deployment-from-path failure, otherwise
-// the raw error message.
+// Why a table did not open. A table whose deployments another path level
+// may name waits for the user to pick one; for any other failure the error
+// names the table (`error.table`, set by loadTable), and the table open
+// before it stays open.
 function reportLoadError(error) {
-    // Counts from a table that did not open are not the table's.
-    sourceFacts.classList.add("hidden");
     const message =
         error && error.message ? error.message : String(error);
-    if (message.includes("deploy-path-error")) {
+    const lead = error?.table
+        ? { key: "open_failed", params: { name: error.table } }
+        : null;
+    if (waitsForPathLevel(error)) {
         offerPathLevelSelection();
+    } else if (message.includes("deploy-path-error")) {
+        showErrorKey("deploy_from_path_failed", {}, lead);
     } else {
-        showError(message);
+        showError(message, lead);
     }
+}
+
+// The path levels of the table last tried, when it has no deployment column;
+// null when its paths have none to offer.
+function pathLevelProbe() {
+    if (!lastAttempt) return null;
+    if (lastAttempt.probe === undefined) {
+        try {
+            const probe = JSON.parse(WasmExplorer.probe_path_levels(lastAttempt.csvText));
+            lastAttempt.probe = probe.path_levels?.length ? probe : null;
+        } catch {
+            lastAttempt.probe = null;
+        }
+    }
+    return lastAttempt.probe;
+}
+
+function waitsForPathLevel(error) {
+    const message = error && error.message ? error.message : String(error);
+    return message.includes("deploy-path-error") && Boolean(pathLevelProbe());
 }
 
 // Auto-derivation picked a path level that doesn't name a deployment for
 // every row. Rather than dead-ending, offer the level chooser so the user
-// can pick one that works; fall back to the "add a deployment column"
-// hint only when the path column can't yield any levels at all.
+// can pick one that works. Until then the cards say what to do, and Species
+// (which would show the previous table) is off.
 function offerPathLevelSelection() {
-    let probe = null;
-    try {
-        probe = JSON.parse(
-            WasmExplorer.probe_path_levels(
-                lastAttempt?.csvText ?? "",
-            ),
-        );
-    } catch (probeError) {
-        probe = null;
-    }
-    if (!probe || !(probe.path_levels || []).length) {
-        showErrorKey("deploy_from_path_failed");
-        return;
-    }
-    pendingPathSelection = lastAttempt ? { ...lastAttempt } : null;
-    populatePathLevelChooser(probe);
+    pendingPathSelection = { ...lastAttempt };
+    // Reload reads this table now, not the one open before it.
+    if (lastAttempt.source) lastSource = lastAttempt.source;
+    lastSourceLabel = lastAttempt.sourceLabel;
+    updateSourceControls();
+    showMode("time"); // the chooser is in Time's overview card
+    showTimePlaceholders("path_level_prompt");
+    populatePathLevelChooser(pathLevelProbe());
+    spEl.speciesTab.disabled = true;
     showErrorKey("deploy_path_level_invalid");
+}
+
+// After a table failed to open, the one open before it is back: named on the
+// line, its counts and charts drawn again (the parse cleared them).
+async function reopen(previous) {
+    currentTable = previous;
+    updateSourceControls();
+    if (!previous || previous !== analysisTable || !state.explorer) return;
+    showFacts(state.metadata);
+    try {
+        if (inSpeciesMode()) {
+            renderSpecies();
+        } else if (timeChartsRenderable()) {
+            populateControls();
+            await renderAll();
+        } else {
+            showTimePlaceholders();
+        }
+    } catch {
+        /* the error about the failed table is the one to show */
+    }
 }
 
 function updateSourceControls() {
@@ -172,7 +211,7 @@ function updateSourceControls() {
     }
     linkNote.classList.toggle("hidden", !incoming.table);
     if (incoming.table) linkNote.textContent = linkNoteText();
-    const name = lastSourceLabel || currentTable?.name || "";
+    const name = currentTable?.name || lastSourceLabel;
     currentSourceName.textContent = name;
     currentSource.classList.toggle("hidden", !name);
 }
@@ -317,10 +356,13 @@ async function loadExplorer(
     showParsingState();
     await yieldToPaint();
 
-    // Only the light species view is parsed here now; the heavy
-    // time-analysis model is built lazily (on first render / scope).
+    // The light species view always; the time model now for a small table,
+    // later per scope for a big one. Both are built before anything on the
+    // page changes, so a table that fails leaves the open one as it was.
     const nextExplorer = new WasmExplorer(csvText, pathIndex);
     const light = JSON.parse(nextExplorer.light_metadata_json());
+    const lazy = light.has_collection && light.deployments > LAZY_TIME_THRESHOLD;
+    const full = lazy ? null : JSON.parse(nextExplorer.metadata_json());
     analysisTable = currentTable;
 
     state.explorer = nextExplorer;
@@ -341,17 +383,15 @@ async function loadExplorer(
     // Big multi-collection datasets: don't draw a whole-dataset overview
     // (1000+ deployments = an unusably large, slow SVG). Require a scope.
     state.timeExplorer = null;
-    state.timeLazy =
-        light.has_collection &&
-        light.deployments > LAZY_TIME_THRESHOLD;
+    state.timeLazy = lazy;
     populateTimeScope();
     if (state.timeLazy) {
         showTimePlaceholders();
     } else {
         // Small dataset: build the full time model now and render.
         timeScopeSection.classList.add("hidden");
-        state.metadata = JSON.parse(nextExplorer.metadata_json());
-        state.fullMetadata = state.metadata;
+        state.metadata = full;
+        state.fullMetadata = full;
         showFacts(state.metadata);
         populateControls();
         await renderAll();
@@ -445,9 +485,10 @@ async function loadTable(file, source, pathIndex = -1) {
     try {
         csvText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
-        showErrorKey("not_utf8");
+        showErrorKey("not_utf8", {}, { key: "open_failed", params: { name: file.name } });
         return;
     }
+    const previous = currentTable;
     currentTable = { bytes, name: file.name, text: csvText, source, pathIndex };
     spEl.switch.classList.remove("hidden");
     const wanted = incoming.mode;
@@ -464,7 +505,12 @@ async function loadTable(file, source, pathIndex = -1) {
         await enterReview();
         return;
     }
-    await loadExplorer(csvText, file.name, source, pathIndex);
+    try {
+        await loadExplorer(csvText, file.name, source, pathIndex);
+    } catch (error) {
+        if (!waitsForPathLevel(error)) await reopen(previous);
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { table: file.name });
+    }
     // A table without species keeps the Species tab disabled: stay in Time.
     if (wanted === "species" && !spEl.speciesTab.disabled) await setMode("species");
 }

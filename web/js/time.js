@@ -362,8 +362,8 @@ async function applyTimeScope() {
     await renderAll();
 }
 
-export function showTimePlaceholders() {
-    const msg = `<div class="placeholder">${escHtml(t("static", "time_scope_prompt"))}</div>`;
+export function showTimePlaceholders(key = "time_scope_prompt") {
+    const msg = `<div class="placeholder">${escHtml(t("static", key))}</div>`;
     controlsPanel.classList.add("hidden");
     overviewFrame.innerHTML = msg;
     detailFrame.innerHTML = msg;

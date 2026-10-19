@@ -188,12 +188,12 @@ impl PreparedData {
             .find(|value| !value.trim().is_empty())
             .cloned()
             .ok_or_else(|| {
-                anyhow!("cannot derive deployment: no 'deployment' column and the 'path' column is empty")
+                anyhow!("deploy-path-error: no 'deployment' column and the 'path' column is empty")
             })?;
         let path_levels = get_path_levels(sample.clone());
         if path_levels.is_empty() {
             bail!(
-                "cannot derive deployment from path '{sample}': expected at least one directory level before the file name"
+                "deploy-path-error: cannot derive deployment from path '{sample}': expected at least one directory level before the file name"
             );
         }
         let detected =
@@ -501,12 +501,12 @@ fn resolve_deployments(
         .find(|value| !value.trim().is_empty())
         .cloned()
         .ok_or_else(|| {
-            anyhow!("cannot derive deployment: no 'deployment' column and the 'path' column is empty")
+            anyhow!("deploy-path-error: no 'deployment' column and the 'path' column is empty")
         })?;
     let path_levels = get_path_levels(sample.clone());
     if path_levels.is_empty() {
         bail!(
-            "cannot derive deployment from path '{sample}': expected at least one directory level before the file name"
+            "deploy-path-error: cannot derive deployment from path '{sample}': expected at least one directory level before the file name"
         );
     }
 

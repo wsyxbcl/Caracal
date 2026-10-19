@@ -21,6 +21,7 @@ const I18N = {
             time_collection: "Collection",
             time_scope_hint: "This is a large multi-collection dataset — pick a collection to render its time-analysis charts.",
             time_scope_prompt: "Select a project and collection above to render the time-analysis charts.",
+            path_level_prompt: "Pick the path level that names the deployment, above.",
             parsing: "Parsing CSV…",
             fact_row: "{n} row",
             fact_rows: "{n} rows",
@@ -90,6 +91,7 @@ const I18N = {
         error: {
             no_svg: "Chart rendering returned no SVG.",
             wasm_not_ready: "WASM runtime is not ready yet.",
+            open_failed: "Could not open “{name}”.",
             not_utf8: "This table is not UTF-8 text. If Excel saved it, save it again as \"CSV UTF-8\".",
             bridge_lost: "Could not read the table from Waxbill again: it may have closed. Open the table from Waxbill once more, or open the file by hand.",
             reload_without_source:
@@ -316,6 +318,7 @@ const I18N = {
             time_collection: "Collection",
             time_scope_hint: "这是一个较大的多 collection 数据集 —— 请选择一个 collection 以渲染其时间分析图表。",
             time_scope_prompt: "在上方选择项目与 collection 以渲染时间分析图表。",
+            path_level_prompt: "请在上方选择表示位点的路径层级。",
             parsing: "正在解析 CSV…",
             fact_row: "{n} 条记录",
             fact_rows: "{n} 条记录",
@@ -378,6 +381,7 @@ const I18N = {
         error: {
             no_svg: "图表渲染后未返回 SVG。",
             wasm_not_ready: "WASM 运行时尚未就绪。",
+            open_failed: "无法打开“{name}”。",
             not_utf8: "这张表不是 UTF-8 编码。如果是 Excel 保存的，请另存为“CSV UTF-8”。",
             bridge_lost: "无法再次从 Waxbill 读取表格：Waxbill 可能已关闭。请从 Waxbill 重新打开，或手动打开文件。",
             reload_without_source: "请先加载 CSV，再执行重新加载。",

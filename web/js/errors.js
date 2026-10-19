@@ -1,6 +1,8 @@
 // The page's error banner. A keyed error is re-translated on a language change.
+// `lead` ({ key, params }) is an optional first sentence, such as which table
+// did not open.
 
-import { t } from "./i18n.js";
+import { currentLang, t } from "./i18n.js";
 
 let lastErrorState = null;
 
@@ -12,24 +14,25 @@ export function clearError() {
     errorEl.textContent = "";
 }
 
-export function showError(message) {
-    lastErrorState = { kind: "text", message };
+export function showError(message, lead = null) {
+    lastErrorState = { kind: "text", message, lead };
     errorEl.style.display = "block";
-    errorEl.textContent = message;
+    render();
 }
 
-export function showErrorKey(key, params = {}) {
-    lastErrorState = { kind: "key", key, params };
+export function showErrorKey(key, params = {}, lead = null) {
+    lastErrorState = { kind: "key", key, params, lead };
     errorEl.style.display = "block";
-    errorEl.textContent = t("error", key, params);
+    render();
 }
 
 export function refreshErrorText() {
-    if (lastErrorState?.kind === "key") {
-        errorEl.textContent = t(
-            "error",
-            lastErrorState.key,
-            lastErrorState.params,
-        );
-    }
+    if (lastErrorState) render();
+}
+
+function render() {
+    const { kind, message, key, params, lead } = lastErrorState;
+    const text = kind === "key" ? t("error", key, params) : message;
+    const gap = currentLang === "zh" ? "" : " ";
+    errorEl.textContent = lead ? `${t("error", lead.key, lead.params)}${gap}${text}` : text;
 }
