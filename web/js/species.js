@@ -475,7 +475,9 @@ export function renderSpecies() {
             taxonFilters,
             chartTheme(),
         );
-        mountSvg(spEl.frame, svg, { zoomable: true, saveAs: `species_${metric}` });
+        // A chart narrower than the usual 900 (a few species) keeps its size.
+        const width = Number(/viewBox="0 0 ([\d.]+)/.exec(svg)?.[1] || 0);
+        mountSvg(spEl.frame, svg, { zoomable: true, compact: width > 0 && width < 900, saveAs: `species_${metric}` });
     } catch (err) {
         spEl.frame.innerHTML = `<div class="placeholder">${escHtml((err && err.message) || err)}</div>`;
     }
@@ -775,7 +777,7 @@ function renderSpeciesActivity() {
         titleEl.textContent = t("species", "activity_title");
         tools.hidden = true;
         copy.textContent = t("species", "activity_copy");
-        frame.innerHTML = `<div class="placeholder">${escHtml(t("species", "activity_no_events"))}</div>`;
+        frame.innerHTML = `<p class="frame-note">${escHtml(t("species", "activity_no_events"))}</p>`;
         return;
     }
     titleEl.textContent = t("species", "activity_title") + (selectedSpecies ? ` — ${selectedSpecies}` : "");
@@ -785,7 +787,7 @@ function renderSpeciesActivity() {
     tools.hidden = !selectedSpecies;
     if (!selectedSpecies) {
         copy.textContent = t("species", "activity_copy");
-        frame.innerHTML = `<div class="placeholder">${escHtml(t("species", "select_prompt"))}</div>`;
+        frame.innerHTML = `<p class="frame-note">${escHtml(t("species", "select_prompt"))}</p>`;
         return;
     }
     const comparing = activity.compare.length > 0;
@@ -881,12 +883,17 @@ function renderSpeciesMap() {
         note.textContent = t("species", "map_no_events");
         return;
     }
-    mapEl.hidden = !available;
-    note.textContent = available ? "" : t("species", "map_no_coords");
-    if (!available) return;
     document.getElementById("species-map-title").textContent =
         t("species", "map_title") +
-        (selectedSpecies ? ` — ${selectedSpecies}` : "");
+        (available && selectedSpecies ? ` — ${selectedSpecies}` : "");
+    // Until a species is picked the map has nothing to show: a line says so.
+    mapEl.hidden = !available || !selectedSpecies;
+    note.textContent = !available ? t("species", "map_no_coords") : !selectedSpecies ? t("species", "select_prompt") : "";
+    if (!available || !selectedSpecies) {
+        speciesMapLayer?.remove();
+        raiLegendCtl?.remove();
+        return;
+    }
     if (!speciesMap) {
         speciesMap = L.map("species-map", {
             scrollWheelZoom: true,
@@ -901,13 +908,9 @@ function renderSpeciesMap() {
         }).addTo(speciesMap);
         speciesMap.setView([35, 101], 5);
     }
-    setTimeout(() => speciesMap.invalidateSize(), 30); // the section was just shown
-    // No species picked yet: show the base map (clear any old cells).
-    if (!selectedSpecies) {
-        if (speciesMapLayer) speciesMapLayer.remove();
-        if (raiLegendCtl) raiLegendCtl.remove();
-        return;
-    }
+    // The map may have just been shown: measure it before fitting cells.
+    speciesMap.invalidateSize();
+    setTimeout(() => speciesMap.invalidateSize(), 30);
 
     const collections = JSON.stringify([
         ...speciesState.collections,

@@ -877,6 +877,16 @@ button.secondary:hover:not(:disabled) {
     cursor: grabbing;
 }
 
+/* A chart frame with nothing to draw yet: one line, not an empty box. */
+.chart-frame:has(> .frame-note) {
+    min-height: 0;
+}
+
+.frame-note {
+    margin: 4px 0 0;
+    color: var(--muted);
+}
+
 .placeholder {
     min-height: 180px;
     display: grid;

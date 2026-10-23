@@ -15,6 +15,9 @@ fn chart_from_table(table: &DataFrame) -> Result<Chart> {
     Ok(Chart::build(dataset)?)
 }
 
+/// Up to this many species, the bar chart is drawn at its own (narrower) size.
+const FEW_SPECIES: i32 = 10;
+
 /// Species-count bar chart (maze-stats). `stats` has `species` + `detections`
 /// (and `captures`); `metric` picks which column to plot. Rows should already be
 /// sorted descending, so the categorical x-axis follows that order. Returns a
@@ -94,7 +97,14 @@ pub fn species_bar_svg(stats: &polars::prelude::DataFrame, metric: &str, theme: 
 
     // Width sets the aspect ratio; the frame fits it to the page width. Keep it
     // modest so the fit isn't too short and the left margin isn't wasteful.
-    let width = ((table.height() as i32) * 30 + 240).clamp(900, 1800) as u32;
+    // A few species are drawn narrower and lower, at their own size (the page
+    // shows a chart under 900 wide unstretched), not as a few wide slabs.
+    let n = table.height() as i32;
+    let (width, height) = if n <= FEW_SPECIES {
+        ((n * 56 + 300).max(420) as u32, 400)
+    } else {
+        ((n * 30 + 240).clamp(900, 1800) as u32, 460)
+    };
     // `with_stack("stacked")` makes charton draw ONE full-width bar per category
     // (no per-class sub-slots) while `color()` still colours it and yields the
     // native legend. Each species has a single class, so nothing visibly stacks.
@@ -109,7 +119,7 @@ pub fn species_bar_svg(stats: &polars::prelude::DataFrame, metric: &str, theme: 
         }
     };
     let svg = bars
-        .with_size(width, 460)
+        .with_size(width, height)
         .with_x_label("") // "species" is redundant
         .with_y_label(y_label)
         .configure_theme(|_| {
