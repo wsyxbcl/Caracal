@@ -661,6 +661,114 @@ pub fn species_activity_web_svg(table: &DataFrame, theme: ChartTheme) -> Result<
     Ok(force_zero_legend_stop(&svg, palette.blank_fill))
 }
 
+/// The colour of one species' activity bars: the dark end of the hour
+/// heatmap's palette, so the views read as one family.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn activity_bar_color(theme: ChartTheme) -> &'static str {
+    match theme {
+        ChartTheme::Light => "#2b8cbe",
+        ChartTheme::Dark => "#4eb3d3",
+    }
+}
+
+/// One species' activity by hour as bars: on a straight 0–24 axis, or round
+/// a 24-hour clock (midnight at the top, the hours running clockwise), where
+/// a rhythm that wraps past midnight stays in one piece. `table` is from
+/// `SpeciesData::activity_by_hour`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn species_activity_bars_svg(table: &DataFrame, theme: ChartTheme, clock: bool) -> Result<String> {
+    use polars::prelude::NamedFrom;
+    let palette = WebPalette::from_theme(theme);
+    let hours = table.column("hour")?.i32()?;
+    let counts = table.column("event_count")?.i64()?;
+    let hour: Vec<String> = (0..table.height()).map(|i| format!("{:02}", hours.get(i).unwrap_or(0))).collect();
+    let events: Vec<f64> = (0..table.height()).map(|i| counts.get(i).unwrap_or(0) as f64).collect();
+    let bars = DataFrame::new(vec![
+        Series::new("hour".into(), hour).into(),
+        Series::new("events".into(), events).into(),
+    ])?;
+    let color = activity_bar_color(theme);
+    let chart = chart_from_table(&bars)?
+        .mark_bar()?
+        .configure_bar(|bar| bar.with_color(color).with_width(if clock { 0.96 } else { 0.86 }))
+        .encode((x("hour"), y("events")))?;
+    let svg = if clock {
+        chart
+            .with_coord(CoordSystem::Polar)
+            .with_grid(true)
+            .with_size(560, 560)
+            .with_y_label("")
+            .configure_theme(|_| web_theme(&palette).with_tick_label_size(12.0))
+            .to_svg()?
+    } else {
+        chart
+            .with_size(1160, 320)
+            .with_x_label("Hour of day")
+            .with_y_label("events")
+            .configure_theme(|_| {
+                web_theme(&palette)
+                    .with_tick_label_size(11.0)
+                    .with_left_margin(0.05)
+                    .with_right_margin(0.02)
+                    .with_top_margin(0.06)
+            })
+            .to_svg()?
+    };
+    Ok(strip_svg_background(&svg))
+}
+
+/// Several species' activity by hour, each as its share of that species'
+/// events, so a rare species' rhythm compares with a common one's. Each line
+/// runs through the hours' midpoints and meets the same value at 0 and 24, as
+/// the day wraps round.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn species_activity_lines_svg(series: &[(String, [i64; 24])], theme: ChartTheme) -> Result<String> {
+    use polars::prelude::NamedFrom;
+    let palette = WebPalette::from_theme(theme);
+    let (mut hour, mut share, mut species) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, counts) in series {
+        let total: i64 = counts.iter().sum();
+        if total == 0 {
+            continue;
+        }
+        let pct: Vec<f64> = counts.iter().map(|&c| c as f64 / total as f64 * 100.0).collect();
+        let midnight = (pct[0] + pct[23]) / 2.0;
+        let points = std::iter::once((0.0, midnight))
+            .chain(pct.iter().enumerate().map(|(h, &p)| (h as f64 + 0.5, p)))
+            .chain(std::iter::once((24.0, midnight)));
+        for (h, p) in points {
+            hour.push(h);
+            share.push(p);
+            species.push(name.clone());
+        }
+    }
+    if hour.is_empty() {
+        bail!("no events by hour for these species");
+    }
+    let table = DataFrame::new(vec![
+        Series::new("hour".into(), hour).into(),
+        Series::new("share".into(), share).into(),
+        Series::new("species".into(), species).into(),
+    ])?;
+    let svg = chart_from_table(&table)?
+        .mark_line()?
+        .configure_line(|line| line.with_stroke_width(2.0))
+        .encode((x("hour"), y("share"), color("species")))?
+        .with_x_domain(0.0, 24.0)
+        .with_x_ticks([0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0])
+        .with_size(1160, 360)
+        .with_x_label("Hour of day")
+        .with_y_label("% of events")
+        .configure_theme(|_| {
+            web_theme(&palette)
+                .with_tick_label_size(11.0)
+                .with_left_margin(0.05)
+                .with_top_margin(0.06)
+        })
+        .to_svg()?;
+    Ok(strip_svg_background(&svg))
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn detail_svg(data: &PreparedData, deployment: &str) -> Result<String> {
     let table = data.detail_table(deployment)?;
@@ -1643,3 +1751,40 @@ fn sans_font() -> &'static str {
 
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::species::{PROJECT_ALL, SpeciesData};
+
+    fn activity(csv: &str, species: &str) -> DataFrame {
+        SpeciesData::from_csv_text(csv).unwrap().activity_by_hour(PROJECT_ALL, &[], &[], species).unwrap()
+    }
+
+    #[test]
+    fn activity_views_draw_every_hour() {
+        let csv = "species,datetime\nFox,2026-01-01 23:10:00\nFox,2026-01-02 00:20:00\nFox,2026-01-02 06:00:00\n";
+        let table = activity(csv, "Fox");
+        for clock in [false, true] {
+            let svg = species_activity_bars_svg(&table, ChartTheme::Light, clock).unwrap();
+            assert!(svg.starts_with("<svg"));
+            assert!(svg.contains(">00<") && svg.contains(">23<"), "every hour is labelled (clock: {clock})");
+            // 24 bars, all in the activity colour (#2b8cbe).
+            assert_eq!(svg.matches(r#"fill="rgba(43,140,190,1.000)""#).count(), 24);
+        }
+    }
+
+    #[test]
+    fn compared_species_are_shares_of_their_own_events() {
+        let mut fox = [0i64; 24];
+        fox[22] = 3;
+        fox[2] = 1;
+        let mut sheep = [0i64; 24];
+        sheep[12] = 40;
+        let svg = species_activity_lines_svg(&[("Fox".into(), fox), ("Sheep".into(), sheep)], ChartTheme::Dark).unwrap();
+        assert!(svg.contains(">Fox<") && svg.contains(">Sheep<"));
+        assert!(svg.contains("% of events"));
+        // A species without a single event is left out rather than drawn flat.
+        assert!(species_activity_lines_svg(&[("None".into(), [0; 24])], ChartTheme::Light).is_err());
+    }
+}

@@ -573,6 +573,9 @@ export function mountSvg(frame, svgMarkup, options = {}) {
         "is-zoomed",
         "is-panning",
     );
+    // A chart drawn to a fixed size (the 24-hour clock) keeps it, centred,
+    // rather than stretching to the frame's width.
+    frame.classList.toggle("is-compact", Boolean(options.compact));
     delete frame._heatmapRowCache;
     delete frame._rowHighlightRect;
     delete frame._activeDeploymentHighlight;

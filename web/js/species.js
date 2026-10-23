@@ -121,6 +121,7 @@ const speciesState = {
         genus: new Set(),
         species: new Set(),
     },
+    hasEvents: false,
     metric: "detections",
     rows: [],
     sort: { key: "detections", dir: "desc" },
@@ -251,6 +252,8 @@ function loadProjectFilters() {
         'option[value="captures"]',
     );
     capOpt.disabled = !summary.has_event_id;
+    // Activity by hour and the RAI map count independent events.
+    speciesState.hasEvents = summary.has_event_id;
     if (
         !summary.has_event_id &&
         speciesState.metric === "captures"
@@ -749,13 +752,18 @@ function selectSpeciesRow(name) {
     renderSpeciesMap();
 }
 
-// In-page per-species insight: overall activity by hour, updated on select.
+// In-page per-species insight: activity by hour for the selected species, as
+// a strip, bars or a 24-hour clock; with species to compare, each one's share
+// of its events by hour as lines.
+const activity = { view: "strip", compare: [] };
+const MAX_COMPARED = 5;
+
 function renderSpeciesActivity() {
     const sec = document.getElementById("species-activity");
-    const titleEl = document.getElementById(
-        "species-activity-title",
-    );
+    const titleEl = document.getElementById("species-activity-title");
     const frame = document.getElementById("species-activity-frame");
+    const tools = document.getElementById("activity-tools");
+    const copy = document.getElementById("species-activity-copy");
     if (spEl.section.classList.contains("hidden") || !state.explorer) {
         sec.classList.add("hidden");
         return;
@@ -763,39 +771,87 @@ function renderSpeciesActivity() {
     // Kept visible in species mode so the header "Activity" link always
     // has a target; a prompt stands in until a species is picked.
     sec.classList.remove("hidden");
-    titleEl.textContent =
-        t("species", "activity_title") +
-        (selectedSpecies ? ` — ${selectedSpecies}` : "");
+    if (!speciesState.hasEvents) {
+        titleEl.textContent = t("species", "activity_title");
+        tools.hidden = true;
+        copy.textContent = t("species", "activity_copy");
+        frame.innerHTML = `<div class="placeholder">${escHtml(t("species", "activity_no_events"))}</div>`;
+        return;
+    }
+    titleEl.textContent = t("species", "activity_title") + (selectedSpecies ? ` — ${selectedSpecies}` : "");
+    // Species no longer in the table (filtered or excluded) leave the comparison.
+    const inTable = new Set(speciesState.rows.map((r) => r.species));
+    activity.compare = activity.compare.filter((name) => inTable.has(name) && name !== selectedSpecies);
+    tools.hidden = !selectedSpecies;
     if (!selectedSpecies) {
+        copy.textContent = t("species", "activity_copy");
         frame.innerHTML = `<div class="placeholder">${escHtml(t("species", "select_prompt"))}</div>`;
         return;
     }
-    const collections = JSON.stringify([
-        ...speciesState.collections,
-    ]);
-    const deployments = JSON.stringify([
-        ...speciesState.deployments,
-    ]);
+    const comparing = activity.compare.length > 0;
+    copy.textContent = t("species", comparing ? "compare_copy" : "activity_copy");
+    renderActivityTools(inTable, comparing);
+    const species = [selectedSpecies, ...activity.compare];
     try {
-        const svg = state.explorer.render_species_activity(
+        const svg = state.explorer.render_species_activity_view(
             speciesState.project,
-            collections,
-            deployments,
-            selectedSpecies,
+            JSON.stringify([...speciesState.collections]),
+            JSON.stringify([...speciesState.deployments]),
+            JSON.stringify(species),
+            activity.view,
             chartTheme(),
         );
-        mountSvg(
-            document.getElementById("species-activity-frame"),
-            svg,
-            { zoomable: true },
-        );
+        mountSvg(frame, svg, {
+            zoomable: true,
+            compact: !comparing && activity.view === "clock",
+        });
     } catch (e) {
-        document.getElementById(
-            "species-activity-frame",
-        ).innerHTML =
-            `<div class="placeholder">${escHtml((e && e.message) || e)}</div>`;
+        frame.innerHTML = `<div class="placeholder">${escHtml((e && e.message) || e)}</div>`;
     }
 }
+
+function renderActivityTools(inTable, comparing) {
+    document.getElementById("activity-view-label").textContent = t("species", "activity_view");
+    document.getElementById("activity-compare-label").textContent = t("species", "compare_with");
+    for (const button of document.querySelectorAll("#activity-view button")) {
+        button.textContent = t("species", `view_${button.dataset.view}`);
+        button.setAttribute("aria-pressed", String(!comparing && button.dataset.view === activity.view));
+        // Lines are the only way to show several species at once.
+        button.disabled = comparing;
+    }
+    const select = document.getElementById("activity-compare");
+    const choices = speciesState.rows
+        .map((r) => r.species)
+        .filter((name) => name !== selectedSpecies && !activity.compare.includes(name));
+    select.innerHTML =
+        `<option value="">${escHtml(t("species", "compare_add"))}</option>` +
+        choices.map((name) => `<option value="${escAttr(name)}">${escHtml(name)}</option>`).join("");
+    select.disabled = activity.compare.length >= MAX_COMPARED || !choices.length;
+    document.getElementById("activity-compared").innerHTML = activity.compare
+        .map(
+            (name) =>
+                `<button type="button" data-species="${escAttr(name)}" title="${escAttr(t("species", "compare_remove", { species: name }))}">${escHtml(name)}</button>`,
+        )
+        .join("");
+}
+
+document.getElementById("activity-view").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-view]");
+    if (!button || button.disabled) return;
+    activity.view = button.dataset.view;
+    renderSpeciesActivity();
+});
+document.getElementById("activity-compare").addEventListener("change", (event) => {
+    const name = event.target.value;
+    if (name && !activity.compare.includes(name)) activity.compare.push(name);
+    renderSpeciesActivity();
+});
+document.getElementById("activity-compared").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-species]");
+    if (!button) return;
+    activity.compare = activity.compare.filter((name) => name !== button.dataset.species);
+    renderSpeciesActivity();
+});
 
 // ---- RAI map (Leaflet) ---------------------------------------------
 let speciesMap = null,
@@ -818,6 +874,12 @@ function renderSpeciesMap() {
     sec.classList.remove("hidden");
     const mapEl = document.getElementById("species-map");
     const note = document.getElementById("species-map-note");
+    if (!speciesState.hasEvents) {
+        document.getElementById("species-map-title").textContent = t("species", "map_title");
+        mapEl.hidden = true;
+        note.textContent = t("species", "map_no_events");
+        return;
+    }
     mapEl.hidden = !available;
     note.textContent = available ? "" : t("species", "map_no_coords");
     if (!available) return;

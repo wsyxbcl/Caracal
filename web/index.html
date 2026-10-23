@@ -478,6 +478,21 @@
                             species (all deployments combined); each event
                             counted once, at its first detection.
                         </p>
+                        <div class="toolbar activity-tools" id="activity-tools" hidden>
+                            <div class="control">
+                                <label id="activity-view-label">View</label>
+                                <div class="segmented" id="activity-view">
+                                    <button type="button" class="secondary" data-view="strip" aria-pressed="true">Strip</button>
+                                    <button type="button" class="secondary" data-view="bars" aria-pressed="false">Bars</button>
+                                    <button type="button" class="secondary" data-view="clock" aria-pressed="false">24-hour clock</button>
+                                </div>
+                            </div>
+                            <div class="control">
+                                <label for="activity-compare" id="activity-compare-label">Compare with</label>
+                                <select id="activity-compare"></select>
+                            </div>
+                            <div class="activity-compared" id="activity-compared"></div>
+                        </div>
                         <div
                             class="chart-frame"
                             id="species-activity-frame"

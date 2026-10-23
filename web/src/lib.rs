@@ -418,6 +418,51 @@ impl WasmExplorer {
         render::species_activity_web_svg(&table, parse_theme(&theme)).map_err(to_js_error)
     }
 
+    /// Activity by hour in the chosen view: `"strip"` (the 1-D heatmap),
+    /// `"bars"`, or `"clock"` for the first of `species_json`; with more than
+    /// one species, their shares of events by hour as lines.
+    pub fn render_species_activity_view(
+        &self,
+        project: String,
+        collections: String,
+        deployments: String,
+        species_json: String,
+        view: String,
+        theme: String,
+    ) -> Result<String, JsValue> {
+        let species = parse_str_list(&species_json)?;
+        let (collections, deployments) = (parse_str_list(&collections)?, parse_str_list(&deployments)?);
+        let theme = parse_theme(&theme);
+        let table = |name: &str| {
+            self.species.activity_by_hour(&project, &collections, &deployments, name).map_err(to_js_error)
+        };
+        match species.as_slice() {
+            [] => Err(JsValue::from_str("no species chosen")),
+            [one] => {
+                let t = table(one)?;
+                match view.as_str() {
+                    "bars" => render::species_activity_bars_svg(&t, theme, false),
+                    "clock" => render::species_activity_bars_svg(&t, theme, true),
+                    _ => render::species_activity_web_svg(&t, theme),
+                }
+                .map_err(to_js_error)
+            }
+            many => {
+                let mut series = Vec::with_capacity(many.len());
+                for name in many {
+                    let t = table(name)?;
+                    let counts = t.column("event_count").and_then(|c| c.i64().cloned()).map_err(to_js_error)?;
+                    let mut by_hour = [0i64; 24];
+                    for (h, slot) in by_hour.iter_mut().enumerate() {
+                        *slot = counts.get(h).unwrap_or(0);
+                    }
+                    series.push((name.clone(), by_hour));
+                }
+                render::species_activity_lines_svg(&series, theme).map_err(to_js_error)
+            }
+        }
+    }
+
     /// A new explorer scoped to one species under the current filters, so the
     /// existing time-analysis views (overview/detail/hour) render for just that
     /// species — "borrow time analysis for free".
