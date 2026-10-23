@@ -408,6 +408,10 @@ pub struct Filters {
     /// Inclusive dates, `yyyy-mm-dd`; empty is open.
     pub from: String,
     pub to: String,
+    /// Inclusive times of day, `hh:mm`; empty is open. A range whose start is
+    /// after its end runs over midnight (20:00 to 05:00).
+    pub time_from: String,
+    pub time_to: String,
     /// Only files the user has changed.
     pub changed: bool,
 }
@@ -456,8 +460,8 @@ impl<'a> Query<'a> {
     }
 
     /// Whether the record passes each filter: the five facets (in `Facet`
-    /// order), then the date range, then "changed only".
-    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 7] {
+    /// order), then the date range, the time of day, then "changed only".
+    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 8] {
         let any_of = |wanted: &HashSet<&str>, values: &[&str]| {
             wanted.is_empty()
                 || (values.is_empty() && wanted.contains(""))
@@ -471,6 +475,7 @@ impl<'a> Query<'a> {
             self.deployments.is_empty() || self.deployments.contains(record.deployment.as_str()),
             self.folders.is_empty() || self.folders.contains(record.folder.as_str()),
             in_range(&record.datetime, &filters.from, &filters.to),
+            in_hours(&record.datetime, &filters.time_from, &filters.time_to),
             !filters.changed || record.changed(),
         ]
     }
@@ -493,6 +498,38 @@ fn in_range(datetime: &str, from: &str, to: &str) -> bool {
     }
     // A file without a readable date is outside every date range.
     date_of(datetime).is_some_and(|date| (from.is_empty() || date.as_str() >= from) && (to.is_empty() || date.as_str() <= to))
+}
+
+/// Minutes after midnight from the time in a datetime ("… 9:38", "…T21:05:13")
+/// or from an `hh:mm` filter bound; None when there is none.
+pub fn minute_of_day(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let time = match text.find([' ', 'T']) {
+        Some(at) => text[at + 1..].trim_start(),
+        None if text.len() <= 5 => text,
+        None => return None,
+    };
+    let (hours, rest) = time.split_once(':')?;
+    let minutes = rest.get(..2)?;
+    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+fn in_hours(datetime: &str, from: &str, to: &str) -> bool {
+    if from.is_empty() && to.is_empty() {
+        return true;
+    }
+    let Some(minute) = minute_of_day(datetime) else {
+        // A file without a readable time is outside every time range.
+        return false;
+    };
+    let from = minute_of_day(from).unwrap_or(0);
+    let to = minute_of_day(to).unwrap_or(24 * 60 - 1);
+    if from <= to {
+        (from..=to).contains(&minute)
+    } else {
+        minute >= from || minute <= to
+    }
 }
 
 /// Text order with digit runs compared as numbers: DQ2 before DQ10.
@@ -635,6 +672,29 @@ mod tests {
         assert_eq!(r.all[0].deployment, "007");
         let may15 = Filters { from: "2024-05-15".into(), to: "2024-05-15".into(), ..Default::default() };
         assert_eq!(r.query(&may15, Order::Time), [1]);
+    }
+
+    #[test]
+    fn times_of_day_filter_and_run_over_midnight() {
+        let r = records(
+            "path,species,datetime\n\
+             /x/a/1.jpg,Fox,2024/05/14 23:00:00\n\
+             /x/a/2.jpg,Fox,2026/1/14 9:38\n\
+             /x/a/3.jpg,Fox,2024-05-15T04:59:59+08:00\n\
+             /x/a/4.jpg,Fox,2024-05-15 18:00:00\n\
+             /x/a/5.jpg,Fox,\n",
+        );
+        let kept = |from: &str, to: &str| {
+            let filters = Filters { time_from: from.into(), time_to: to.into(), ..Default::default() };
+            let mut kept = r.query(&filters, Order::Name);
+            kept.sort();
+            kept
+        };
+        assert_eq!(kept("06:00", "18:00"), [1, 3]);
+        assert_eq!(kept("20:00", "05:00"), [0, 2]);
+        assert_eq!(kept("", "05:00"), [2]);
+        assert_eq!(kept("18:00", ""), [0, 3]);
+        assert_eq!(kept("", ""), [0, 1, 2, 3, 4]);
     }
 
     #[test]

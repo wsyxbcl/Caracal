@@ -1592,23 +1592,6 @@ tr:hover .link-button.species-exclude,
     font-variant-numeric: tabular-nums;
     font-size: 0.82rem;
 }
-.rv-shortcuts {
-    display: flex;
-    gap: 4px;
-    margin-bottom: 4px;
-}
-.rv-shortcut {
-    padding: 3px 9px;
-    font-weight: 500;
-    font-size: 0.82rem;
-    background: var(--card);
-    border-color: var(--line-strong);
-    color: var(--ink);
-}
-.rv-shortcut:hover:not(:disabled) {
-    background: var(--bg);
-    border-color: var(--muted);
-}
 .rv-dates {
     display: grid;
     gap: 6px;
@@ -1622,6 +1605,11 @@ tr:hover .link-button.species-exclude,
     letter-spacing: 0;
     font-weight: 400;
     font-size: 0.85rem;
+}
+.rv-facet-note {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 0.8rem;
 }
 .rv-changed-only {
     font-size: 0.9rem;

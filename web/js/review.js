@@ -103,6 +103,8 @@ function noFilters() {
         folders: [],
         from: "",
         to: "",
+        time_from: "",
+        time_to: "",
         changed: false,
     };
 }
@@ -335,7 +337,7 @@ function renderFilters(counts) {
         <button type="button" class="link-button" data-action="clear-filters">${escHtml(t("review", "clear_filters"))}</button>
     </div>`);
 
-    // Ratings: one row per value, plus the shortcuts users ask for most.
+    // Ratings: one row per value.
     const ratingRows = [];
     for (let r = -1; r <= 5; r++) {
         const n = counts.ratings[r + 1];
@@ -346,16 +348,6 @@ function renderFilters(counts) {
     }
     blocks.push(`<fieldset class="rv-facet">
         <legend>${escHtml(t("review", "rating"))}</legend>
-        <div class="rv-shortcuts">
-            ${[
-                ["all", t("review", "rating_all")],
-                ["3", "≥3"],
-                ["4", "≥4"],
-                ["5", "5"],
-            ]
-                .map(([v, text]) => `<button type="button" class="rv-shortcut" data-action="ratings" data-value="${v}">${escHtml(text)}</button>`)
-                .join("")}
-        </div>
         ${ratingRows.join("")}
     </fieldset>`);
 
@@ -400,6 +392,15 @@ function renderFilters(counts) {
             <label>${escHtml(t("review", "date_from"))}<input type="date" data-date="from" value="${escAttr(filters.from)}"></label>
             <label>${escHtml(t("review", "date_to"))}<input type="date" data-date="to" value="${escAttr(filters.to)}"></label>
         </div>
+    </fieldset>`);
+    const overnight = filters.time_from && filters.time_to && filters.time_from > filters.time_to;
+    blocks.push(`<fieldset class="rv-facet">
+        <legend>${escHtml(t("review", "time_of_day"))}</legend>
+        <div class="rv-dates">
+            <label>${escHtml(t("review", "date_from"))}<input type="time" data-date="time_from" value="${escAttr(filters.time_from)}"></label>
+            <label>${escHtml(t("review", "date_to"))}<input type="time" data-date="time_to" value="${escAttr(filters.time_to)}"></label>
+        </div>
+        ${overnight ? `<p class="rv-facet-note">${escHtml(t("review", "time_overnight"))}</p>` : ""}
     </fieldset>`);
     blocks.push(`<label class="checkbox-inline rv-changed-only">
         <input type="checkbox" data-action="changed-only"${filters.changed ? " checked" : ""}>
@@ -1504,9 +1505,6 @@ function wire() {
         if (button.dataset.action === "clear-filters") {
             filters = noFilters();
             facetQuery = {};
-        } else if (button.dataset.action === "ratings") {
-            const v = button.dataset.value;
-            filters.ratings = v === "all" ? [] : [1, 2, 3, 4, 5].filter((r) => r >= Number(v));
         } else {
             return;
         }
