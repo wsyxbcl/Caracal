@@ -1148,7 +1148,61 @@ tbody tr:hover {
     font-size: 0.9rem;
     margin: 4px 0 12px;
 }
-/* Deployments and taxonomy: one line each, what is known and what to do. */
+/* Deployments and taxonomy: one line until opened, so the analysis comes
+   first. Open, one row each: what is known and what to do. */
+.info-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.info-summary::-webkit-details-marker {
+    display: none;
+}
+
+.panel .info-summary h2 {
+    margin: 0;
+    font-size: 1.15rem;
+}
+
+.info-glance {
+    flex: 1 1 20rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+.info-card[open] .info-glance {
+    visibility: hidden;
+}
+
+.info-toggle {
+    margin-left: auto;
+    color: var(--accent);
+    font-size: 0.9rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.info-toggle::after {
+    content: " ▸";
+}
+
+.info-card[open] .info-toggle::after {
+    content: " ▾";
+}
+
+.info-card:not([open]) {
+    padding-top: 12px;
+    padding-bottom: 12px;
+}
+
+.info-card[open] .info-summary {
+    margin-bottom: 8px;
+}
+
 .info-row {
     display: flex;
     flex-wrap: wrap;

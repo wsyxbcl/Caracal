@@ -39,6 +39,7 @@ const el = {
     depStatus: document.getElementById("info-dep-status"),
     taxStatus: document.getElementById("info-tax-status"),
     result: document.getElementById("info-result"),
+    glance: document.getElementById("info-glance"),
     file: document.getElementById("info-file"),
 };
 
@@ -123,8 +124,10 @@ export function keepAddedInfoFor(key) {
 }
 
 /// Read the open table's own values and show the card. `changed` is called
-/// after the added info changes, to redraw the species view.
-export function initSpeciesInfo(changed) {
+/// after the added info changes, to redraw the species view. The card is one
+/// line until opened; it opens itself when the table has events for the RAI
+/// map (`mapCounts`) but no deployment it can place and divide by.
+export function initSpeciesInfo(changed, mapCounts = false) {
     onChange = changed;
     const explorer = state.fullExplorer || state.explorer;
     own = {
@@ -136,6 +139,8 @@ export function initSpeciesInfo(changed) {
     el.card.dataset.wired = "1";
     lastResult = null;
     renderStatus();
+    const gaps = deploymentGaps();
+    el.card.open = mapCounts && gaps.total > 0 && gaps.usable === 0;
 }
 
 /// How many deployments the map has to leave out, for its note.
@@ -145,6 +150,7 @@ export function deploymentGaps() {
         total: rows.length,
         coords: rows.filter((d) => present(d.latitude) && present(d.longitude)).length,
         days: rows.filter((d) => present(d.camera_days)).length,
+        usable: rows.filter((d) => present(d.latitude) && present(d.longitude) && Number(d.camera_days) > 0).length,
     };
 }
 
@@ -164,6 +170,10 @@ function renderStatus() {
         done: species.filter((s) => present(s.classCN)).length,
         excluded,
     });
+    // The closed card's one line: both statuses.
+    el.glance.textContent = [deps.length ? el.depStatus.textContent : "", el.taxStatus.textContent]
+        .filter(Boolean)
+        .join(" · ");
     document.getElementById("info-dep-clear").hidden = !added.deployments.size;
     document.getElementById("info-tax-clear").hidden =
         !added.species.size && !added.excluded.size && !added.included.size;
@@ -177,6 +187,7 @@ export function applySpeciesInfoText() {
         if (node) node.textContent = t("info", key);
     };
     set("info-title", "title");
+    set("info-toggle", "toggle");
     set("info-copy", "copy");
     set("info-dep-label", "deployments");
     set("info-tax-label", "species");

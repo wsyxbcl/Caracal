@@ -333,8 +333,12 @@
 
                 <!-- maze-stats: species analysis (hidden until you switch mode) -->
                 <section class="stack species-only hidden" id="section-species">
-                    <div class="panel" id="species-info">
-                        <h2 id="info-title">Deployments and taxonomy</h2>
+                    <details class="panel info-card" id="species-info">
+                        <summary class="info-summary">
+                            <h2 id="info-title">Deployments and taxonomy</h2>
+                            <span class="info-glance" id="info-glance"></span>
+                            <span class="info-toggle" id="info-toggle">Import or export</span>
+                        </summary>
                         <p id="info-copy"></p>
                         <div class="info-row" id="info-deployments">
                             <span class="info-label" id="info-dep-label">Deployments</span>
@@ -356,7 +360,7 @@
                         </div>
                         <p class="info-result" id="info-result" aria-live="polite"></p>
                         <input type="file" id="info-file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
-                    </div>
+                    </details>
 
                     <div class="panel" id="species-summary">
                         <h2 id="summary-title">Richness and protection</h2>

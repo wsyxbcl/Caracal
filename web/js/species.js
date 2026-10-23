@@ -198,7 +198,7 @@ export function initSpeciesMode() {
     spEl.project.closest(".control").hidden = projects.length < 2;
     speciesState.project = projects[0];
     loadProjectFilters();
-    initSpeciesInfo(onInfoChanged);
+    initSpeciesInfo(onInfoChanged, speciesState.hasEvents);
     if (!speciesState.wired) {
         wireSpeciesControls();
         speciesState.wired = true;

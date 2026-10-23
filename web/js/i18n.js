@@ -208,6 +208,7 @@ const I18N = {
         },
         info: {
             title: "Deployments and taxonomy",
+            toggle: "Import or export",
             copy: "The RAI map needs each deployment's coordinates and camera working days; the summary, the taxon filters and the scientific names need each species' taxonomy. Import them from a trap_info sheet, a Camtrap DP deployments.csv or a taglist. To add what is missing, export, fill it in and import it again. The table itself is not changed.",
             deployments: "Deployments",
             species: "Species",
@@ -585,6 +586,7 @@ const I18N = {
         },
         info: {
             title: "位点与物种信息",
+            toggle: "导入或导出",
             copy: "RAI 分布图需要位点坐标和相机工作日；概况、分类筛选和学名需要物种分类。可从 trap_info、Camtrap DP 的 deployments.csv 或物种名录导入。缺少的信息可先导出，填好后再导入。不会修改表格本身。",
             deployments: "位点",
             species: "物种",
