@@ -17,6 +17,7 @@ import {
     t,
 } from "./i18n.js";
 import { currentMode, registerMode, setMode, showMode } from "./modes.js";
+import { initSectionNav, renderSectionNav } from "./section-nav.js";
 import {
     applySpeciesText,
     enterSpecies,
@@ -340,6 +341,7 @@ function applyLanguage() {
         renderSpecies();
     }
     reviewModule?.applyText();
+    renderSectionNav();
 }
 
 async function loadExplorer(
@@ -865,6 +867,7 @@ registerMode("review", {
     sections: ["section-review"],
     enter: enterReview,
 });
+initSectionNav();
 
 try {
     applyLanguage();
