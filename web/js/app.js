@@ -401,6 +401,9 @@ async function loadExplorer(
         await renderAll();
     }
     initSpeciesMode();
+    // A table opened while Species is on screen is drawn there too (a table
+    // without species has switched to Time above).
+    if (inSpeciesMode()) enterSpecies();
 }
 
 // Double-rAF so the browser actually paints before we block the thread.
