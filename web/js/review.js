@@ -76,7 +76,7 @@ let view = readView(); // "grid" | "table"
 let grid = null; // VirtualGrid
 let scrollReset = true; // the next grid draw starts at the top
 let prepared = new Map(); // grid position -> record, for the rows drawn
-let anchor = null; // where a Shift-click range starts, as a position in `shown`
+let anchor = null; // record index a Shift range starts from (like `focus`)
 let viewing = null; // position in `shown` open in the viewer, or null
 let viewerToken = 0; // a newer file in the viewer makes older loads stale
 const viewerUrls = new Map(); // media path -> object URL, the viewer's file and neighbours
@@ -160,6 +160,7 @@ function build(edits) {
     selected = new Set();
     page = 0;
     focus = null;
+    anchor = null;
     editor = null;
     note = null;
     const t0 = performance.now();
@@ -268,6 +269,10 @@ export function applyText() {
 function refresh() {
     scrollReset = true;
     shown = Array.from(session.query(JSON.stringify(filters), order));
+    // What is selected is what is shown: a batch edit never reaches a file
+    // the filters now hide.
+    const now = new Set(shown);
+    selected = new Set([...selected].filter((i) => now.has(i)));
     page = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1));
     render();
 }
@@ -943,6 +948,13 @@ function stars(record) {
     return buttons + rejected;
 }
 
+// Where the anchor is in the list, or null when it is not shown (filtered
+// out, or another table): a Shift range then starts at the file clicked.
+function anchorPos() {
+    const pos = anchor === null ? -1 : shown.indexOf(anchor);
+    return pos < 0 ? null : pos;
+}
+
 // Click: focus. Ctrl/Cmd-click: add or remove from the selection. Shift-click:
 // select the range from the last clicked file.
 // As in a file manager: a click selects that file alone, Ctrl (⌘) adds or
@@ -952,17 +964,18 @@ function pickAt(pos, event) {
     const i = shown[pos];
     const toggle = event.ctrlKey || event.metaKey;
     focus = i;
-    if (event.shiftKey && anchor !== null) {
+    const from = event.shiftKey ? anchorPos() : null;
+    if (from !== null) {
         if (!toggle) selected = new Set();
-        const [a, b] = anchor < pos ? [anchor, pos] : [pos, anchor];
+        const [a, b] = from < pos ? [from, pos] : [pos, from];
         for (let p = a; p <= b; p++) selected.add(shown[p]);
     } else if (toggle) {
         if (selected.has(i)) selected.delete(i);
         else selected.add(i);
-        anchor = pos;
+        anchor = i;
     } else {
         selected = new Set([i]);
-        anchor = pos;
+        anchor = i;
     }
     markSelection();
 }
@@ -1047,7 +1060,7 @@ function openViewer(pos) {
     stopHover();
     viewing = pos;
     focus = shown[pos];
-    anchor = pos;
+    anchor = focus;
     editor = null;
     el.viewer.classList.remove("hidden");
     document.documentElement.classList.add("rv-viewer-open");
@@ -1079,7 +1092,7 @@ function stepViewer(delta) {
     if (next === viewing) return;
     viewing = next;
     focus = shown[next];
-    anchor = next;
+    anchor = focus;
     editor = null;
     renderViewer();
     showViewerMedia();
@@ -1749,12 +1762,13 @@ function onKey(event) {
     const next = pos < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, pos + step));
     focus = shown[next];
     // The selection moves with the cursor; Shift stretches it from the anchor.
-    if (event.shiftKey && anchor !== null) {
-        const [a, b] = anchor < next ? [anchor, next] : [next, anchor];
+    const from = event.shiftKey ? anchorPos() : null;
+    if (from !== null) {
+        const [a, b] = from < next ? [from, next] : [next, from];
         selected = new Set(shown.slice(a, b + 1));
     } else {
         selected = new Set([focus]);
-        anchor = next;
+        anchor = focus;
     }
     if (view === "grid") {
         grid.reveal(next);
