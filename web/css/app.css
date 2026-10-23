@@ -2121,6 +2121,17 @@ tr:hover .link-button.species-exclude,
 .rv-viewer-row .link-button {
     justify-self: start;
 }
+/* The sidebar is narrow: an add box puts its species choice under the
+   input instead of beside it, so nothing runs past the edge. */
+.rv-viewer-side .rv-add-box {
+    display: grid;
+    gap: 6px;
+}
+.rv-viewer-side .rv-add-input,
+.rv-viewer-side .rv-add-species {
+    width: 100%;
+    min-width: 0;
+}
 /* The page behind the viewer does not scroll. */
 html.rv-viewer-open {
     overflow: hidden;
