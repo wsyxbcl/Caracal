@@ -69,6 +69,8 @@ export function applySpeciesText() {
     set("species-activity-copy", t("species", "activity_copy"));
     set("species-map-title", t("species", "map_title"));
     set("species-map-copy", t("species", "map_copy"));
+    set("summary-title", t("summary", "title"));
+    set("summary-copy", t("summary", "copy"));
     applySpeciesInfoText();
 }
 
@@ -486,6 +488,7 @@ export function renderSpecies() {
     speciesState.sort = { key: metric, dir: "desc" };
     renderSpeciesTable();
     renderExcluded();
+    renderSummary(project, collections, deployments);
     renderSpeciesActivity(); // keep the per-species insights in sync with filters
     renderSpeciesMap();
 }
@@ -598,6 +601,109 @@ document.getElementById("species-excluded").addEventListener("click", (event) =>
     const button = event.target.closest("button[data-species]");
     if (button) excludeSpecies(button.dataset.species, false);
 });
+
+// ---- richness and protection -------------------------------------------
+
+const HIGHER_RANKS = new Set(["kingdom", "phylum", "class", "order", "family", "genus"]);
+
+// What a tag counts as a species: its binomial (a subspecies counts with its
+// species), the tag itself when there is no scientific name, or undefined for
+// a tag named only to genus or above ("Pika spp.", rank family).
+function speciesKey(row) {
+    const rank = (row.rank || "").trim().toLowerCase();
+    const name = (row.scientificName || "").trim();
+    if (HIGHER_RANKS.has(rank) || /\bspp?\.?$/i.test(name)) return undefined;
+    const words = name.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return words.slice(0, 2).join(" ").toLowerCase();
+    if (words.length === 1) return undefined;
+    return `tag:${row.species}`;
+}
+
+const NATIONAL = { i: "I", "一级": "I", "1": "I", ii: "II", "二级": "II", "2": "II", "三有": "sanyou" };
+const RED_LIST = ["CR", "EN", "VU", "NT"];
+
+function renderSummary(project, collections, deployments) {
+    const body = document.getElementById("summary-body");
+    let rows;
+    try {
+        // Every species in scope, whatever the taxon filters say; excluded
+        // species (the taglist's non-animals among them) are already gone.
+        rows = JSON.parse(state.explorer.species_stats_json(project, collections, deployments, "detections", "{}"));
+    } catch (err) {
+        body.innerHTML = `<div class="placeholder">${escHtml((err && err.message) || err)}</div>`;
+        return;
+    }
+    const distinct = (field) => new Set(rows.map((r) => r[field]).filter(Boolean)).size;
+    const bySpecies = new Map(); // key -> rows
+    const higher = [];
+    for (const r of rows) {
+        const key = speciesKey(r);
+        if (key === undefined) higher.push(r.species);
+        else bySpecies.set(key, [...(bySpecies.get(key) || []), r]);
+    }
+    const hasTaxonomy = rows.some((r) => r.classCN);
+    const counts = hasTaxonomy
+        ? [
+              ["classes", distinct("classCN")],
+              ["orders", distinct("orderCN")],
+              ["families", distinct("familyCN")],
+              ["genera", distinct("genusCN")],
+              ["species", bySpecies.size],
+          ]
+        : [["species", bySpecies.size]];
+    const fmt = (n) => n.toLocaleString();
+    let html = `<div class="summary-counts">${counts
+        .map(([k, n]) => `<div class="summary-count"><span class="summary-number">${fmt(n)}</span><span class="summary-label">${escHtml(t("summary", k))}</span></div>`)
+        .join("")}</div>`;
+    if (higher.length) {
+        const shown = higher.slice(0, 6).join(", ");
+        const names = higher.length > 6 ? t("info", "and_more", { names: shown, n: higher.length - 6 }) : shown;
+        html += `<p class="summary-note">${escHtml(t("summary", "above_species", { n: higher.length, names }))}</p>`;
+    }
+    if (!hasTaxonomy) {
+        html += `<p class="summary-note">${escHtml(t("summary", "no_taxonomy"))}</p>`;
+        body.innerHTML = html;
+        return;
+    }
+    // Each species once, under the level its first tag carries.
+    const levelOf = (field, normalize) => {
+        const groups = new Map();
+        for (const tags of bySpecies.values()) {
+            const raw = tags.map((r) => r[field]).find(Boolean);
+            const level = raw && normalize(String(raw).trim());
+            if (!level) continue;
+            groups.set(level, [...(groups.get(level) || []), tags.map((r) => r.species).join(" / ")]);
+        }
+        return groups;
+    };
+    const lists = [
+        ["national", "protectLevelNationalKey", (v) => NATIONAL[v.toLowerCase()], ["I", "II", "sanyou"]],
+        ["iucn", "protectLevelIUCN", (v) => v.toUpperCase(), RED_LIST],
+        ["rcb", "protectLevelRCB", (v) => v.toUpperCase(), RED_LIST],
+    ].filter(([, field]) => rows.some((r) => r[field]));
+    if (!lists.length) {
+        html += `<p class="summary-note">${escHtml(t("summary", "no_levels"))}</p>`;
+        body.innerHTML = html;
+        return;
+    }
+    html += `<div class="summary-lists">${lists
+        .map(([key, field, normalize, order]) => {
+            const groups = levelOf(field, normalize);
+            const trs = order
+                .filter((level) => groups.has(level))
+                .map((level) => {
+                    const names = groups.get(level);
+                    const title = t("summary", `level_${level}_title`);
+                    return `<tr><th${title !== `level_${level}_title` ? ` title="${escAttr(title)}"` : ""}>${escHtml(t("summary", `level_${level}`))}</th><td class="n">${names.length}</td><td class="names">${escHtml(names.join(", "))}</td></tr>`;
+                })
+                .join("");
+            return `<section><h3>${escHtml(t("summary", key))}</h3>${
+                trs ? `<table class="summary-table"><tbody>${trs}</tbody></table>` : `<p class="summary-note">${escHtml(t("summary", "none_listed"))}</p>`
+            }</section>`;
+        })
+        .join("")}</div>`;
+    body.innerHTML = html;
+}
 
 function exportSpeciesCsv() {
     const hasCap = speciesState.rows.some(

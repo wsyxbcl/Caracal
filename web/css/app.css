@@ -1144,6 +1144,89 @@ tr:hover .link-button.species-exclude,
     background: var(--card);
 }
 
+/* The summary: how many taxa at each rank, then the protected ones. */
+.summary-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 36px;
+    margin: 4px 0 6px;
+}
+
+.summary-count {
+    display: grid;
+}
+
+.summary-number {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    line-height: 1.1;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.summary-label {
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+.summary-note {
+    margin: 4px 0 0;
+    font-size: 0.85rem;
+}
+
+.summary-lists {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+    gap: 8px 28px;
+    margin-top: 18px;
+}
+
+.summary-lists h3 {
+    margin: 0 0 6px;
+    font-size: 0.95rem;
+}
+
+.summary-lists section {
+    min-width: 0;
+}
+
+.summary-table {
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.summary-table th,
+.summary-table td {
+    padding: 5px 8px 5px 0;
+    border-top: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+}
+
+.summary-table th {
+    width: 5.5rem;
+    background: none;
+    color: var(--ink);
+    font-size: inherit;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    white-space: nowrap;
+}
+
+.summary-table td.n {
+    width: 2.5rem;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    padding-right: 12px;
+}
+
+.summary-table td.names {
+    color: var(--muted);
+}
+
 .map-note {
     margin: 8px 0 0;
     color: var(--muted);
