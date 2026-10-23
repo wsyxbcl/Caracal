@@ -1,6 +1,7 @@
 // Entry point: loads the wasm, reads the CSV, and wires the page together.
 
 import init, { WasmExplorer } from "../pkg/serval_charton_web.js";
+import { applyAddedInfo } from "./species-info.js";
 import { closeFullscreen, fullscreenShell } from "./chart-frame.js";
 import {
     clearError,
@@ -360,6 +361,7 @@ async function loadExplorer(
     // later per scope for a big one. Both are built before anything on the
     // page changes, so a table that fails leaves the open one as it was.
     const nextExplorer = new WasmExplorer(csvText, pathIndex);
+    applyAddedInfo(nextExplorer);
     const light = JSON.parse(nextExplorer.light_metadata_json());
     const lazy = light.has_collection && light.deployments > LAZY_TIME_THRESHOLD;
     const full = lazy ? null : JSON.parse(nextExplorer.metadata_json());

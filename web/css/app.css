@@ -44,6 +44,10 @@
     background: rgba(238, 102, 102, 0.1);
 }
 
+:root[data-theme="dark"] .info-result.is-error {
+    color: #ee6666;
+}
+
 * {
     box-sizing: border-box;
 }
@@ -1045,6 +1049,114 @@ tbody tr:hover {
     font-size: 0.9rem;
     margin: 4px 0 12px;
 }
+/* Deployments and taxonomy: one line each, what is known and what to do. */
+.info-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 16px;
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+}
+
+.info-row[hidden] {
+    display: none;
+}
+
+.info-label {
+    flex: 0 0 5.5rem;
+    font-weight: 600;
+}
+
+.info-status {
+    flex: 1 1 18rem;
+    color: var(--muted);
+}
+
+.info-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+}
+
+.info-actions [hidden] {
+    display: none;
+}
+
+.info-result {
+    margin: 4px 0 0;
+    color: var(--muted);
+    max-width: 80ch;
+}
+
+.info-result:empty {
+    display: none;
+}
+
+.info-result.is-error {
+    color: #b42318;
+}
+
+/* Quiet in every row; the row under the pointer shows it in the accent. */
+.link-button.species-exclude {
+    font-size: 0.85rem;
+    font-weight: 500;
+    color: var(--muted);
+}
+
+tr:hover .link-button.species-exclude,
+.link-button.species-exclude:focus-visible {
+    color: var(--accent);
+}
+
+.species-excluded {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    margin: 10px 0 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+.species-excluded[hidden] {
+    display: none;
+}
+
+.species-excluded button {
+    padding: 2px 9px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    background: var(--card);
+    border-color: var(--line-strong);
+    color: var(--ink);
+}
+
+.species-excluded .why {
+    color: var(--muted);
+    font-weight: 400;
+}
+
+.species-excluded button:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--card);
+}
+
+.map-note {
+    margin: 8px 0 0;
+    color: var(--muted);
+}
+
+.map-note:empty {
+    display: none;
+}
+
+#species-map[hidden] {
+    display: none;
+}
+
 .species-table-head {
     display: flex;
     gap: 10px;

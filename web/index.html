@@ -332,6 +332,31 @@
 
                 <!-- maze-stats: species analysis (hidden until you switch mode) -->
                 <section class="stack species-only hidden" id="section-species">
+                    <div class="panel" id="species-info">
+                        <h2 id="info-title">Deployments and taxonomy</h2>
+                        <p id="info-copy"></p>
+                        <div class="info-row" id="info-deployments">
+                            <span class="info-label" id="info-dep-label">Deployments</span>
+                            <span class="info-status" id="info-dep-status"></span>
+                            <span class="info-actions">
+                                <button class="secondary" id="info-dep-import" type="button">Import trap_info or deployments.csv…</button>
+                                <button class="link-button" id="info-dep-export" type="button">Export trap_info</button>
+                                <button class="link-button" id="info-dep-clear" type="button" hidden>Clear</button>
+                            </span>
+                        </div>
+                        <div class="info-row" id="info-taxa">
+                            <span class="info-label" id="info-tax-label">Species</span>
+                            <span class="info-status" id="info-tax-status"></span>
+                            <span class="info-actions">
+                                <button class="secondary" id="info-tax-import" type="button">Import taglist…</button>
+                                <button class="link-button" id="info-tax-export" type="button">Export taglist</button>
+                                <button class="link-button" id="info-tax-clear" type="button" hidden>Clear</button>
+                            </span>
+                        </div>
+                        <p class="info-result" id="info-result" aria-live="polite"></p>
+                        <input type="file" id="info-file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
+                    </div>
+
                     <div class="panel">
                     <h2 id="species-section-title">Species analysis</h2>
                     <p id="species-section-copy">
@@ -412,19 +437,6 @@
                             <label data-taxon-label="species">Species</label>
                             <div class="ms" data-level="species"></div>
                         </div>
-                        <div class="control">
-                            <label>&nbsp;</label>
-                            <label class="checkbox-inline"
-                                ><input
-                                    type="checkbox"
-                                    id="species-hide-nonanimals"
-                                    checked
-                                />
-                                <span id="species-hide-label"
-                                    >Hide non-animals (rank = null)</span
-                                ></label
-                            >
-                        </div>
                     </div>
                     <div class="species-stat-line" id="species-stat-line"></div>
                     <div class="chart-frame" id="species-frame">
@@ -450,6 +462,7 @@
                         </button>
                     </div>
                     <div class="table-wrap" id="species-table-wrap"></div>
+                    <p class="species-excluded" id="species-excluded" hidden></p>
                     </div>
 
                     <div class="panel hidden" id="species-activity">
@@ -468,13 +481,11 @@
                     <div class="panel hidden" id="species-map-section">
                         <h2 id="species-map-title">RAI map (5 km grid)</h2>
                         <p id="species-map-copy">
-                            Relative Abundance Index = events ÷ camera-days ×
-                            100, summed into 5 km cells. Needs
-                            <span class="mono">latitude</span>,
-                            <span class="mono">longitude</span>,
-                            <span class="mono">camera_days</span> columns.
+                            Relative Abundance Index = events ÷ camera working
+                            days × 100, summed into 5 km cells.
                         </p>
                         <div id="species-map"></div>
+                        <p class="map-note" id="species-map-note" aria-live="polite"></p>
                     </div>
                 </section>
 

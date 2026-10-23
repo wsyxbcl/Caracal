@@ -5,6 +5,7 @@ import {
     downloadTrapInfoTemplate,
     sortDeploymentOptions,
 } from "../trap_info_export.js";
+import { deploymentInfo } from "./species-info.js";
 import {
     mountSvg,
     openFullscreen,
@@ -378,7 +379,14 @@ exportInventoryButton.addEventListener("click", () => {
     }
 
     clearError();
-    downloadTrapInfoTemplate(sortedDeploymentOptions());
+    // With what is known of each deployment on the Species page, so both
+    // exports agree.
+    downloadTrapInfoTemplate(
+        sortedDeploymentOptions().map((option) => {
+            const { latitude, longitude, camera_days } = deploymentInfo(option.deployment);
+            return { ...option, latitude, longitude, camera_days };
+        }),
+    );
 });
 
 bucketSelect.addEventListener("change", async () => {

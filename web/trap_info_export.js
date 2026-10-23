@@ -81,6 +81,9 @@ export function buildTrapInfoWorkbookBytes(deploymentOptions) {
         deploymentStart: option.first_seen || "",
         deploymentEnd: option.last_seen || "",
         deploymentComments: option.has_gps ? GPS_COMMENT : "",
+        latitude: option.latitude,
+        longitude: option.longitude,
+        cameraWorkingDays: option.camera_days,
     }));
 
     const timestamp = new Date().toISOString();
@@ -266,9 +269,17 @@ function buildWorksheetXml(rows) {
                       row.deploymentComments,
                   )
                 : "";
+            const numberCell = (field) => {
+                const value = row[field];
+                if (value == null || value === "" || !Number.isFinite(Number(value))) return "";
+                return `<c r="${columnName(FIELD_TO_COLUMN[field])}${rowNumber}"><v>${Number(value)}</v></c>`;
+            };
             return (
                 `<row r="${rowNumber}">` +
                 inlineStringCell(`A${rowNumber}`, row.deployment) +
+                numberCell("latitude") +
+                numberCell("longitude") +
+                numberCell("cameraWorkingDays") +
                 inlineStringCell(`G${rowNumber}`, row.deploymentStart) +
                 inlineStringCell(`H${rowNumber}`, row.deploymentEnd) +
                 commentsCell +

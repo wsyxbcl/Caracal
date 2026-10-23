@@ -13,15 +13,83 @@ use anyhow::{Context, Result, anyhow, bail};
 use polars::prelude::*;
 use polars_io::prelude::{CsvReadOptions, CsvWriter, SerReader, SerWriter};
 use chrono::{NaiveDateTime, Timelike};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 /// Sent by the UI when there is no `project` column (or "all projects").
 pub const PROJECT_ALL: &str = "__all__";
 
+/// What is known about one deployment from outside the table: a trap_info or
+/// Camtrap DP deployments table, or typed in. A value here replaces the
+/// table's own; `None` leaves the table's value.
+#[derive(Clone, Debug, Default)]
+pub struct DeploymentInfo {
+    pub deployment: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub camera_days: Option<f64>,
+}
+
+/// The taxonomy of one `species` value, from a taglist. As with
+/// `DeploymentInfo`, `None` leaves the table's value. `rank` "null" marks a
+/// tag that is not an animal, as in the taglist.
+#[derive(Clone, Debug, Default)]
+pub struct TaxonInfo {
+    pub species: String,
+    pub scientific_name: Option<String>,
+    pub class: Option<String>,
+    pub order: Option<String>,
+    pub family: Option<String>,
+    pub genus: Option<String>,
+    pub rank: Option<String>,
+    /// Protection levels, as a maze taglist writes them: the IUCN Red List
+    /// and China's Red List (`LC` … `CR`), and China's list of key protected
+    /// wildlife (`I`, `II`, or `三有`).
+    pub iucn: Option<String>,
+    pub red_list_china: Option<String>,
+    pub national_key: Option<String>,
+}
+
+/// Columns filled from `DeploymentInfo`: (lowercased key, name when added).
+const DEPLOYMENT_FIELDS: [(&str, &str); 3] =
+    [("latitude", "latitude"), ("longitude", "longitude"), ("camera_days", "camera_days")];
+
+/// Columns filled from `TaxonInfo`, in its field order.
+const TAXON_FIELDS: [(&str, &str); 9] = [
+    ("mazescientificname", "mazeScientificName"),
+    ("classcn", "classCN"),
+    ("ordercn", "orderCN"),
+    ("familycn", "familyCN"),
+    ("genuscn", "genusCN"),
+    ("rank", "rank"),
+    ("protectleveliucn", "protectLevelIUCN"),
+    ("protectlevelrcb", "protectLevelRCB"),
+    ("protectlevelnationalkey", "protectLevelNationalKey"),
+];
+
 pub struct SpeciesData {
+    /// The table as read, plus a `deployment` derived from `path` when it has none.
+    base: DataFrame,
+    /// The columns of the file itself, in order: what a subset is written with.
+    original: Vec<String>,
+    /// `base` with the added deployment and taxonomy info filled in.
     frame: DataFrame,
     cols: HashMap<String, String>, // lowercased name -> actual column name
+    deployment_info: HashMap<String, DeploymentInfo>,
+    taxa: HashMap<String, TaxonInfo>,
+    /// `species` values left out of the counts, the chart and the taxon
+    /// choices. Their rows still are a deployment's: camera days, the map.
+    excluded: HashSet<String>,
+}
+
+/// Lowercased column name -> actual name. A UTF-8 BOM (Excel writes one in
+/// front of the first header) and surrounding spaces don't count.
+fn column_keys(frame: &DataFrame) -> HashMap<String, String> {
+    frame
+        .get_column_names()
+        .into_iter()
+        .map(|name| (name.trim_start_matches('\u{feff}').trim().to_lowercase(), name.to_string()))
+        .collect()
 }
 
 impl SpeciesData {
@@ -36,12 +104,197 @@ impl SpeciesData {
             .into_reader_with_file_handle(Cursor::new(csv.as_bytes()))
             .finish()
             .context("failed to read CSV for species analysis")?;
-        let cols = frame
-            .get_column_names()
-            .into_iter()
-            .map(|name| (name.to_lowercase(), name.to_string()))
+        let cols = column_keys(&frame);
+        let original = frame.get_column_names().into_iter().map(|name| name.to_string()).collect();
+        Ok(Self {
+            base: frame.clone(),
+            original,
+            frame,
+            cols,
+            deployment_info: HashMap::new(),
+            taxa: HashMap::new(),
+            excluded: HashSet::new(),
+        })
+    }
+
+    /// A frame in the same view, for the helpers that read one column of it.
+    fn view(frame: DataFrame, cols: HashMap<String, String>) -> Self {
+        Self {
+            base: DataFrame::empty(),
+            original: Vec::new(),
+            frame,
+            cols,
+            deployment_info: HashMap::new(),
+            taxa: HashMap::new(),
+            excluded: HashSet::new(),
+        }
+    }
+
+    /// Give a table without a `deployment` column one, from a directory level
+    /// of `path`, by the rule the time analysis uses: `path_index` when it is
+    /// 1 or more, else the detected level, else the deepest directory. Rows
+    /// whose path has no such level get none. Without a usable `path` the
+    /// table stays as it is.
+    pub fn derive_deployment(&mut self, path_index: i32) -> Result<()> {
+        if self.actual("deployment").is_some() {
+            return Ok(());
+        }
+        let Some(path) = self.actual("path").map(str::to_string) else {
+            return Ok(());
+        };
+        let series = self.base.column(&path)?.as_materialized_series().cast(&DataType::String)?;
+        let paths: Vec<Option<&str>> =
+            series.str()?.into_iter().map(|p| p.map(str::trim).filter(|p| !p.is_empty())).collect();
+        let index = if path_index >= 1 {
+            path_index
+        } else {
+            let Some(sample) = paths.iter().flatten().next() else {
+                return Ok(());
+            };
+            let deepest = crate::deploy_path::get_path_levels(sample.to_string()).len() as i32;
+            crate::deploy_path::detect_deployment_path_index(paths.iter().flatten()).unwrap_or(deepest)
+        };
+        if index < 1 {
+            return Ok(());
+        }
+        let deployments: Vec<Option<String>> = paths
+            .iter()
+            .map(|p| p.and_then(|p| crate::deploy_path::deployment_from_path(p, index).ok()))
             .collect();
-        Ok(Self { frame, cols })
+        if deployments.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        self.base.with_column(Series::new("deployment".into(), deployments))?;
+        self.rebuild()
+    }
+
+    /// Replace the added deployment info (one entry per deployment; a later
+    /// entry for the same deployment wins).
+    pub fn set_deployment_info(&mut self, rows: Vec<DeploymentInfo>) -> Result<()> {
+        self.deployment_info = rows.into_iter().map(|row| (row.deployment.clone(), row)).collect();
+        self.rebuild()
+    }
+
+    /// Replace the added taxonomy (one entry per `species` value).
+    pub fn set_taxonomy(&mut self, rows: Vec<TaxonInfo>) -> Result<()> {
+        self.taxa = rows.into_iter().map(|row| (row.species.clone(), row)).collect();
+        self.rebuild()
+    }
+
+    /// Replace the species left out of the counts.
+    pub fn set_excluded(&mut self, species: Vec<String>) {
+        self.excluded = species.into_iter().collect();
+    }
+
+    /// Drop the rows of the species left out of the counts.
+    fn apply_excluded(&self, lf: LazyFrame) -> LazyFrame {
+        let names: Vec<String> = self.excluded.iter().cloned().collect();
+        match self.actual("species").and_then(|species| any_of(species, &names)) {
+            Some(left_out) => lf.filter(left_out.fill_null(lit(false)).not()),
+            None => lf,
+        }
+    }
+
+    /// `frame` = `base` with the added info written over the table's own
+    /// values, matched by deployment and by species. A column the table lacks
+    /// is added when the added info has a value for it.
+    fn rebuild(&mut self) -> Result<()> {
+        let mut frame = self.base.clone();
+        let mut cols = column_keys(&frame);
+        if let Some(key) = cols.get("deployment").cloned() {
+            let info = &self.deployment_info;
+            let number = |n: Option<f64>| n.map(|n| n.to_string());
+            for (field, (canonical, added_name)) in DEPLOYMENT_FIELDS.iter().enumerate() {
+                let pick = |row: &DeploymentInfo| {
+                    number([row.latitude, row.longitude, row.camera_days][field])
+                };
+                fill_column(&mut frame, &mut cols, &key, canonical, added_name, |k| info.get(k).and_then(pick))?;
+            }
+        }
+        if let Some(key) = cols.get("species").cloned() {
+            let taxa = &self.taxa;
+            for (field, (canonical, added_name)) in TAXON_FIELDS.iter().enumerate() {
+                let pick = |row: &TaxonInfo| {
+                    [
+                        &row.scientific_name,
+                        &row.class,
+                        &row.order,
+                        &row.family,
+                        &row.genus,
+                        &row.rank,
+                        &row.iucn,
+                        &row.red_list_china,
+                        &row.national_key,
+                    ][field]
+                        .clone()
+                };
+                fill_column(&mut frame, &mut cols, &key, canonical, added_name, |k| taxa.get(k).and_then(pick))?;
+            }
+        }
+        self.frame = frame;
+        self.cols = cols;
+        Ok(())
+    }
+
+    /// The table's own values per deployment, before anything is added:
+    /// `deployment`, `latitude` and `longitude` (the mean over its rows, so
+    /// per-file GPS gives a position), `camera_days` (the largest), `rows`.
+    pub fn deployment_overview(&self) -> Result<DataFrame> {
+        let base = Self::view(self.base.clone(), column_keys(&self.base));
+        let dep = base.actual("deployment").ok_or_else(|| anyhow!("no 'deployment' column"))?.to_string();
+        let number = |canonical: &str, alias: &str, mean: bool| match base.actual(canonical) {
+            Some(name) => {
+                let value = col(name).cast(DataType::Float64);
+                (if mean { value.mean() } else { value.max() }).alias(alias)
+            }
+            None => lit(NULL).cast(DataType::Float64).alias(alias),
+        };
+        base.frame
+            .clone()
+            .lazy()
+            .filter(col(&dep).is_not_null())
+            .group_by([col(&dep).cast(DataType::String).alias("deployment")])
+            .agg([
+                number("latitude", "latitude", true),
+                number("longitude", "longitude", true),
+                number("camera_days", "camera_days", false),
+                len().alias("rows"),
+            ])
+            .sort(["deployment"], SortMultipleOptions::default())
+            .collect()
+            .context("failed to summarize deployments")
+    }
+
+    /// The table's own taxonomy per species, before anything is added:
+    /// `species`, `rows`, and each of `mazeScientificName`, `classCN`,
+    /// `orderCN`, `familyCN`, `genusCN`, `rank` (its first non-empty value;
+    /// null when the table lacks the column). Most rows first.
+    pub fn species_overview(&self) -> Result<DataFrame> {
+        let base = Self::view(self.base.clone(), column_keys(&self.base));
+        let species = base.actual("species").ok_or_else(|| anyhow!("this CSV has no 'species' column"))?.to_string();
+        let sc = || col(&species).cast(DataType::String);
+        let mut aggs = vec![len().alias("rows")];
+        for (canonical, name) in TAXON_FIELDS {
+            aggs.push(match base.actual(canonical) {
+                Some(actual) => {
+                    let value = col(actual).cast(DataType::String);
+                    value.clone().filter(value.neq(lit(""))).first().alias(name)
+                }
+                None => lit(NULL).cast(DataType::String).alias(name),
+            });
+        }
+        base.frame
+            .clone()
+            .lazy()
+            .filter(sc().is_not_null().and(sc().neq(lit(""))))
+            .group_by([sc().alias("species")])
+            .agg(aggs)
+            .sort_by_exprs(
+                [col("rows"), col("species")],
+                SortMultipleOptions::default().with_order_descending_multi([true, false]),
+            )
+            .collect()
+            .context("failed to summarize species")
     }
 
     /// Actual column name for a canonical key, if present (case-insensitive).
@@ -129,10 +382,7 @@ impl SpeciesData {
                 lf = lf.filter(col(name).cast(DataType::String).eq(lit(project.to_string())));
             }
         }
-        let scoped = SpeciesData {
-            frame: lf.collect().context("failed to scope project")?,
-            cols: self.cols.clone(),
-        };
+        let scoped = Self::view(lf.collect().context("failed to scope project")?, self.cols.clone());
         let collections = scoped.actual("collection").map(|c| scoped.unique_strings(c)).transpose()?.unwrap_or_default();
         let deployments = scoped.actual("deployment").map(|c| scoped.unique_strings(c)).transpose()?.unwrap_or_default();
         Ok((collections, deployments))
@@ -141,7 +391,7 @@ impl SpeciesData {
     pub fn has_taxonomy(&self) -> bool { self.actual("classcn").is_some() }
 
     /// The distinct values for one taxon level (`class`/`family`/`genus`/
-    /// `species`) in scope, after `hide_non_animals` and the filters for the
+    /// `species`) in scope, without the excluded species, after the filters for the
     /// levels *above* this one (so the dropdowns cascade: family narrows to the
     /// chosen class, genus to class+family, etc.). Empty values are dropped.
     pub fn taxonomy_values(
@@ -151,7 +401,6 @@ impl SpeciesData {
         collections: &[String],
         deployments: &[String],
         taxon_filters: &[(String, Vec<String>)],
-        hide_non_animals: bool,
     ) -> Result<Vec<String>> {
         let Some(target_idx) = TAXON_ORDER.iter().position(|l| *l == level) else {
             return Ok(Vec::new());
@@ -159,8 +408,7 @@ impl SpeciesData {
         let Some(actual) = taxon_level_col(level).and_then(|c| self.actual(c)).map(str::to_string) else {
             return Ok(Vec::new());
         };
-        let mut lf = self.scoped(project, collections, deployments);
-        lf = self.apply_hide_non_animals(lf, hide_non_animals);
+        let mut lf = self.apply_excluded(self.scoped(project, collections, deployments));
         // Only apply filters for the levels above `level`.
         for (l, values) in taxon_filters {
             let idx = TAXON_ORDER.iter().position(|x| x == l);
@@ -176,18 +424,8 @@ impl SpeciesData {
             .select([col(&actual).cast(DataType::String).alias("v")])
             .collect()
             .context("failed to scope taxon values")?;
-        let scoped = SpeciesData { frame: df, cols: [("v".to_string(), "v".to_string())].into() };
+        let scoped = Self::view(df, [("v".to_string(), "v".to_string())].into());
         scoped.unique_strings("v")
-    }
-
-    /// Drop non-animals (taglist `rank == "null"`) when requested.
-    fn apply_hide_non_animals(&self, lf: LazyFrame, hide: bool) -> LazyFrame {
-        if hide {
-            if let Some(rank) = self.actual("rank") {
-                return lf.filter(col(rank).cast(DataType::String).fill_null(lit("")).neq(lit("null")));
-            }
-        }
-        lf
     }
 
     /// Per-species counts, filtered. `sort_metric` is "detections" | "captures".
@@ -195,8 +433,8 @@ impl SpeciesData {
     /// the taxonomy fields (`classCN`, `orderCN`, `familyCN`, `genusCN`,
     /// `mazeScientificName`, `rank`) when the taglist columns are present.
     /// `taxon_filters` is a list of (level, values) on `class`/`family`/`genus`/
-    /// `species` (AND across levels); `hide_non_animals` drops `rank == "null"`
-    /// (the taglist's marker for Blank/Unidentified/etc.).
+    /// `species` (AND across levels). The excluded species are left out; the
+    /// page excludes the taglist's non-animals (`rank == "null"`) by default.
     pub fn species_stats(
         &self,
         project: &str,
@@ -204,14 +442,13 @@ impl SpeciesData {
         deployments: &[String],
         sort_metric: &str,
         taxon_filters: &[(String, Vec<String>)],
-        hide_non_animals: bool,
     ) -> Result<DataFrame> {
         let species_col = self
             .actual("species")
             .ok_or_else(|| anyhow!("this CSV has no 'species' column"))?
             .to_string();
 
-        let mut lf = self.scoped(project, collections, deployments);
+        let mut lf = self.apply_excluded(self.scoped(project, collections, deployments));
 
         // Drop null/empty species. Keep every species value the taglist provides
         // (incl. "Blank 无动物", "Human 人"); which to hide is the taxon filter's
@@ -219,9 +456,8 @@ impl SpeciesData {
         let sc = || col(&species_col).cast(DataType::String);
         lf = lf.filter(sc().is_not_null().and(sc().neq(lit(""))));
 
-        // Taxon filter: hide non-animals (rank == "null") and keep only the
-        // selected class/family/genus/species (AND across levels).
-        lf = self.apply_hide_non_animals(lf, hide_non_animals);
+        // Taxon filter: keep only the selected class/family/genus/species
+        // (AND across levels).
         for (level, values) in taxon_filters {
             if let Some(col_name) = taxon_level_col(level).and_then(|c| self.actual(c)) {
                 if let Some(expr) = any_of(col_name, values) {
@@ -235,14 +471,7 @@ impl SpeciesData {
             aggs.push(col(event).n_unique().alias("captures"));
         }
         // Taxonomy is functionally dependent on species — carry it via first().
-        for (canonical, out) in [
-            ("classcn", "classCN"),
-            ("ordercn", "orderCN"),
-            ("familycn", "familyCN"),
-            ("genuscn", "genusCN"),
-            ("mazescientificname", "mazeScientificName"),
-            ("rank", "rank"),
-        ] {
+        for (canonical, out) in TAXON_FIELDS {
             if let Some(actual) = self.actual(canonical) {
                 aggs.push(col(actual).cast(DataType::String).first().alias(out));
             }
@@ -275,6 +504,12 @@ impl SpeciesData {
         lf
     }
 
+    /// The file's own columns: a subset is a table as the file was, without
+    /// what was derived or added here.
+    fn original_columns(&self) -> Vec<Expr> {
+        self.original.iter().map(|name| col(name.as_str())).collect()
+    }
+
     /// A CSV of the rows for one species under the current filters — fed straight
     /// back through the time-analysis pipeline so a selected species can reuse
     /// the existing overview/detail/hour charts. All original columns are kept.
@@ -289,6 +524,7 @@ impl SpeciesData {
     ) -> Result<String> {
         let mut df = self
             .scoped(project, collections, deployments)
+            .select(self.original_columns())
             .collect()
             .context("failed to scope rows")?;
         if df.height() == 0 {
@@ -312,7 +548,8 @@ impl SpeciesData {
             .to_string();
         let lf = self
             .scoped(project, collections, deployments)
-            .filter(col(&species_col).cast(DataType::String).eq(lit(species.to_string())));
+            .filter(col(&species_col).cast(DataType::String).eq(lit(species.to_string())))
+            .select(self.original_columns());
         let mut df = lf.collect().context("failed to filter rows for species")?;
         if df.height() == 0 {
             bail!("no rows for species '{species}' under the current filters");
@@ -436,6 +673,40 @@ impl SpeciesData {
     }
 }
 
+/// Write `added(key)` over column `canonical` wherever it has a value, keyed
+/// by column `key`; elsewhere the column keeps its own value. A missing column
+/// is added (as `added_name`) only when something is added to it.
+fn fill_column(
+    frame: &mut DataFrame,
+    cols: &mut HashMap<String, String>,
+    key: &str,
+    canonical: &str,
+    added_name: &str,
+    added: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let keys = frame.column(key)?.as_materialized_series().cast(&DataType::String)?;
+    let keys = keys.str()?;
+    let values: Vec<Option<String>> = keys.into_iter().map(|k| k.and_then(&added)).collect();
+    let name = match cols.get(canonical) {
+        Some(name) => name.clone(),
+        None if values.iter().any(Option::is_some) => {
+            cols.insert(canonical.to_string(), added_name.to_string());
+            added_name.to_string()
+        }
+        None => return Ok(()),
+    };
+    let merged: Vec<Option<String>> = match frame.column(&name) {
+        Ok(own) => {
+            let own = own.as_materialized_series().cast(&DataType::String)?;
+            let own = own.str()?;
+            values.into_iter().zip(own).map(|(add, own)| add.or_else(|| own.map(str::to_string))).collect()
+        }
+        Err(_) => values,
+    };
+    frame.with_column(Series::new(name.as_str().into(), merged))?;
+    Ok(())
+}
+
 /// A datetime cell read the way the time analysis reads it, so every format
 /// it accepts (e.g. Excel's "2026/1/14 9:38") counts here too. `None` for a
 /// value it would reject.
@@ -519,7 +790,7 @@ other,c9,dep9,赤狐,e9,d/1.jpg,2026-01-01 10:00:00
         let csv = "species,path\nWolf,a/1.jpg\nBear,a/2.jpg\nFox,a/3.jpg\nFox,a/4.jpg\nAnt,a/5.jpg\n";
         let sd = SpeciesData::from_csv_text(csv).unwrap();
         for _ in 0..5 {
-            let table = sd.species_stats("__all__", &[], &[], "detections", &[], false).unwrap();
+            let table = sd.species_stats("__all__", &[], &[], "detections", &[]).unwrap();
             let names: Vec<String> =
                 table.column("species").unwrap().str().unwrap().into_no_null_iter().map(String::from).collect();
             assert_eq!(names, ["Fox", "Ant", "Bear", "Wolf"]);
@@ -546,7 +817,7 @@ other,c9,dep9,赤狐,e9,d/1.jpg,2026-01-01 10:00:00
         // project "maze": 岩羊 detections = 4 rows (2x e1 + e2 + e4), captures =
         // {e1,e2,e4} = 3. All species kept (Blank NOT dropped — refining is a UI
         // filter): {岩羊(4), 赤狐(1), Blank(1)}, 岩羊 on top by detections.
-        let stats = sd.species_stats("maze", &[], &[], "detections", &[], false).unwrap();
+        let stats = sd.species_stats("maze", &[], &[], "detections", &[]).unwrap();
         assert_eq!(stats.height(), 3);
         let species: Vec<&str> = stats.column("species").unwrap().str().unwrap().into_iter().flatten().collect();
         assert_eq!(species[0], "岩羊");
@@ -608,9 +879,143 @@ dep3,赤狐,e5,34.7,101.4,25
         assert_eq!(collections, vec!["c1".to_string(), "c2".to_string()]);
         assert_eq!(deployments, vec!["dep1".to_string(), "dep2".to_string(), "dep3".to_string()]);
         // only c2 (dep3): 岩羊 1 (e4) + Blank 1 (e8) — both kept now.
-        let stats = sd.species_stats("maze", &["c2".to_string()], &[], "detections", &[], false).unwrap();
+        let stats = sd.species_stats("maze", &["c2".to_string()], &[], "detections", &[]).unwrap();
         assert_eq!(stats.height(), 2);
         let det: Vec<u32> = stats.column("detections").unwrap().u32().unwrap().into_iter().flatten().collect();
         assert_eq!(det, vec![1, 1]);
+    }
+
+    fn strings(df: &DataFrame, name: &str) -> Vec<Option<String>> {
+        df.column(name).unwrap().str().unwrap().into_iter().map(|v| v.map(String::from)).collect()
+    }
+
+    #[test]
+    fn a_table_without_deployments_takes_them_from_the_path() {
+        // With the BOM Serval writes in front of the first header.
+        let csv = "\u{feff}path,species,datetime\n\
+            D:/survey/c1/dep1/IMG_1.jpg,Fox,2026-01-01 08:00:00\n\
+            D:/survey/c1/dep2/IMG_2.jpg,Fox,2026-01-01 09:00:00\n\
+            D:/survey/c2/dep3/IMG_3.jpg,Wolf,2026-01-01 10:00:00\n";
+        let mut sd = SpeciesData::from_csv_text(csv).unwrap();
+        sd.derive_deployment(-1).unwrap();
+        assert_eq!(sd.project_summary(PROJECT_ALL).unwrap().1, ["dep1", "dep2", "dep3"]);
+        // A level asked for wins over the detected one.
+        let mut by_collection = SpeciesData::from_csv_text(csv).unwrap();
+        by_collection.derive_deployment(2).unwrap();
+        assert_eq!(by_collection.project_summary(PROJECT_ALL).unwrap().1, ["c1", "c2"]);
+        // A subset is the file as it was: no derived column.
+        let subset = sd.filtered_csv(PROJECT_ALL, &[], &["dep1".to_string()], "Fox").unwrap();
+        assert!(subset.starts_with("path,species,datetime\n"), "{subset}");
+        assert_eq!(subset.lines().count(), 2);
+    }
+
+    #[test]
+    fn added_deployment_info_fills_and_replaces_the_tables_own() {
+        // dep1 has per-file GPS; dep2 none; no camera_days at all.
+        let csv = "deployment,species,event_id,latitude,longitude\n\
+            dep1,Fox,e1,34.0,101.0\n\
+            dep1,Fox,e2,34.2,101.2\n\
+            dep2,Fox,e3,,\n";
+        let mut sd = SpeciesData::from_csv_text(csv).unwrap();
+        let own = sd.deployment_overview().unwrap();
+        assert_eq!(own.column("latitude").unwrap().f64().unwrap().get(0), Some(34.1));
+        assert_eq!(own.column("latitude").unwrap().f64().unwrap().get(1), None);
+        assert_eq!(own.column("camera_days").unwrap().f64().unwrap().get(0), None);
+
+        sd.set_deployment_info(vec![
+            DeploymentInfo { deployment: "dep2".into(), latitude: Some(35.5), longitude: Some(102.5), camera_days: Some(40.0) },
+            DeploymentInfo { deployment: "dep1".into(), latitude: None, longitude: None, camera_days: Some(10.0) },
+            DeploymentInfo { deployment: "elsewhere".into(), latitude: Some(1.0), longitude: Some(1.0), camera_days: None },
+        ])
+        .unwrap();
+        // Rows come out of a group-by in no set order: find them by name.
+        let value = |points: &DataFrame, deployment: &str, name: &str| {
+            let at = strings(points, "deployment").iter().position(|d| d.as_deref() == Some(deployment)).unwrap();
+            points.column(name).unwrap().f64().unwrap().get(at)
+        };
+        let points = sd.deployment_points(PROJECT_ALL, &[], &[], "Fox").unwrap();
+        let get = |deployment: &str, name: &str| value(&points, deployment, name);
+        // dep1 keeps its GPS and gains camera days; dep2 is all added.
+        assert_eq!((get("dep1", "lat"), get("dep1", "camera_days")), (Some(34.1), Some(10.0)));
+        assert_eq!(
+            (get("dep2", "lat"), get("dep2", "lon"), get("dep2", "camera_days")),
+            (Some(35.5), Some(102.5), Some(40.0))
+        );
+        // The overview still reports the table's own values.
+        assert_eq!(sd.deployment_overview().unwrap().column("camera_days").unwrap().f64().unwrap().get(0), None);
+
+        // Replacing the info takes the old away.
+        sd.set_deployment_info(Vec::new()).unwrap();
+        let points = sd.deployment_points(PROJECT_ALL, &[], &[], "Fox").unwrap();
+        assert_eq!(value(&points, "dep2", "camera_days"), None);
+    }
+
+    #[test]
+    fn a_table_without_coordinates_gets_a_map_from_added_info() {
+        let csv = "deployment,species\ndep1,Fox\n";
+        let mut sd = SpeciesData::from_csv_text(csv).unwrap();
+        assert!(!sd.has_map_columns());
+        sd.set_deployment_info(vec![DeploymentInfo {
+            deployment: "dep1".into(),
+            latitude: Some(30.0),
+            longitude: Some(100.0),
+            camera_days: None,
+        }])
+        .unwrap();
+        assert!(sd.has_map_columns());
+    }
+
+    #[test]
+    fn added_taxonomy_fills_the_species_table() {
+        let csv = "species,event_id\n\
+            Blue sheep 岩羊,e1\n\
+            Blue sheep 岩羊,e2\n\
+            Blank 无动物,e3\n\
+            Mystery,e4\n";
+        let mut sd = SpeciesData::from_csv_text(csv).unwrap();
+        assert!(!sd.has_taxonomy());
+        sd.set_taxonomy(vec![
+            TaxonInfo {
+                species: "Blue sheep 岩羊".into(),
+                scientific_name: Some("Pseudois nayaur".into()),
+                class: Some("哺乳纲".into()),
+                order: Some("偶蹄目".into()),
+                family: Some("牛科".into()),
+                genus: Some("岩羊属".into()),
+                rank: Some("species".into()),
+                national_key: Some("II".into()),
+                ..Default::default()
+            },
+            TaxonInfo { species: "Blank 无动物".into(), rank: Some("null".into()), ..Default::default() },
+        ])
+        .unwrap();
+        assert!(sd.has_taxonomy());
+        sd.set_excluded(vec!["Blank 无动物".into()]);
+        let stats = sd.species_stats(PROJECT_ALL, &[], &[], "detections", &[]).unwrap();
+        // Blank is excluded; Mystery stays, without taxonomy.
+        assert_eq!(strings(&stats, "species"), [Some("Blue sheep 岩羊".into()), Some("Mystery".into())]);
+        assert_eq!(strings(&stats, "classCN"), [Some("哺乳纲".into()), None]);
+        assert_eq!(strings(&stats, "mazeScientificName")[0].as_deref(), Some("Pseudois nayaur"));
+        let classes = sd.taxonomy_values("class", PROJECT_ALL, &[], &[], &[]).unwrap();
+        assert_eq!(classes, ["哺乳纲"]);
+        assert_eq!(strings(&stats, "protectLevelNationalKey"), [Some("II".into()), None]);
+    }
+
+    #[test]
+    fn excluded_species_leave_the_counts_but_not_the_map() {
+        let csv = "species,deployment,latitude,longitude,camera_days\n\
+            Blank 无动物,d1,30,90,10\n\
+            Blank 无动物,d2,30.1,90.1,20\n\
+            Fox,d1,30,90,10\n";
+        let mut sd = SpeciesData::from_csv_text(csv).unwrap();
+        sd.set_excluded(vec!["Blank 无动物".into()]);
+        let stats = sd.species_stats(PROJECT_ALL, &[], &[], "detections", &[]).unwrap();
+        assert_eq!(strings(&stats, "species"), [Some("Fox".into())]);
+        // d2 has only the excluded species, and its camera days still count.
+        let points = sd.deployment_points(PROJECT_ALL, &[], &[], "Fox").unwrap();
+        assert_eq!(points.height(), 2);
+        sd.set_excluded(Vec::new());
+        let stats = sd.species_stats(PROJECT_ALL, &[], &[], "detections", &[]).unwrap();
+        assert_eq!(stats.height(), 2);
     }
 }

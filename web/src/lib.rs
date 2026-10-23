@@ -12,11 +12,11 @@ mod util;
 use std::cell::{OnceCell, Ref, RefCell};
 
 use polars::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use crate::data::{OverviewBucket, PreparedData};
-use crate::species::SpeciesData;
+use crate::species::{DeploymentInfo, SpeciesData, TaxonInfo};
 use crate::util::{format_count, format_date, format_timestamp};
 
 #[wasm_bindgen(start)]
@@ -40,7 +40,10 @@ impl WasmExplorer {
     /// Shared constructor: parse the (cheap) species view now; defer the heavy
     /// time-analysis `PreparedData` to first use.
     fn from_csv(csv: String, deploy_path_index: i32) -> Result<WasmExplorer, JsValue> {
-        let species = SpeciesData::from_csv_text(&csv).map_err(to_js_error)?;
+        let mut species = SpeciesData::from_csv_text(&csv).map_err(to_js_error)?;
+        // Species groups by deployment too, taken from the path as the time
+        // analysis takes it; a level asked for comes in as `deploy_path_index`.
+        species.derive_deployment(deploy_path_index).map_err(to_js_error)?;
         Ok(Self { csv, data: RefCell::new(None), species, deploy_path_index, resolved_path_index: OnceCell::new() })
     }
 
@@ -181,6 +184,149 @@ impl WasmExplorer {
     }
 
     /// Whether the CSV carries taxonomy (a `classCN` column).
+    /// Deployment info from outside the table, as JSON
+    /// `[{ deployment, latitude?, longitude?, camera_days? }]`, written over
+    /// the table's own values. Replaces what was set before; `[]` clears it.
+    pub fn set_deployment_info(&mut self, json: String) -> Result<(), JsValue> {
+        #[derive(Deserialize)]
+        struct Row {
+            deployment: String,
+            latitude: Option<f64>,
+            longitude: Option<f64>,
+            camera_days: Option<f64>,
+        }
+        let rows: Vec<Row> = serde_json::from_str(&json).map_err(to_js_error)?;
+        let rows = rows
+            .into_iter()
+            .map(|r| DeploymentInfo {
+                deployment: r.deployment,
+                latitude: r.latitude,
+                longitude: r.longitude,
+                camera_days: r.camera_days,
+            })
+            .collect();
+        self.species.set_deployment_info(rows).map_err(to_js_error)
+    }
+
+    /// Taxonomy from outside the table, as JSON `[{ species, scientificName?,
+    /// classCN?, orderCN?, familyCN?, genusCN?, rank? }]`, matched on the
+    /// `species` value. Replaces what was set before; `[]` clears it.
+    pub fn set_taxonomy(&mut self, json: String) -> Result<(), JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Row {
+            species: String,
+            scientific_name: Option<String>,
+            #[serde(rename = "classCN")]
+            class_cn: Option<String>,
+            #[serde(rename = "orderCN")]
+            order_cn: Option<String>,
+            #[serde(rename = "familyCN")]
+            family_cn: Option<String>,
+            #[serde(rename = "genusCN")]
+            genus_cn: Option<String>,
+            rank: Option<String>,
+            #[serde(rename = "protectLevelIUCN")]
+            iucn: Option<String>,
+            #[serde(rename = "protectLevelRCB")]
+            red_list_china: Option<String>,
+            #[serde(rename = "protectLevelNationalKey")]
+            national_key: Option<String>,
+        }
+        let rows: Vec<Row> = serde_json::from_str(&json).map_err(to_js_error)?;
+        let rows = rows
+            .into_iter()
+            .map(|r| TaxonInfo {
+                species: r.species,
+                scientific_name: r.scientific_name,
+                class: r.class_cn,
+                order: r.order_cn,
+                family: r.family_cn,
+                genus: r.genus_cn,
+                rank: r.rank,
+                iucn: r.iucn,
+                red_list_china: r.red_list_china,
+                national_key: r.national_key,
+            })
+            .collect();
+        self.species.set_taxonomy(rows).map_err(to_js_error)
+    }
+
+    /// The species left out of the counts, the chart and the taxon choices:
+    /// `["Blank 无动物", …]`.
+    pub fn set_excluded(&mut self, json: String) -> Result<(), JsValue> {
+        let species: Vec<String> = serde_json::from_str(&json).map_err(to_js_error)?;
+        self.species.set_excluded(species);
+        Ok(())
+    }
+
+    /// The table's own values per deployment, before anything is added:
+    /// `[{ deployment, latitude, longitude, camera_days, rows }]` (numbers or
+    /// null). `[]` when the table has no deployments.
+    pub fn deployment_overview_json(&self) -> Result<String, JsValue> {
+        #[derive(Serialize)]
+        struct Row {
+            deployment: String,
+            latitude: Option<f64>,
+            longitude: Option<f64>,
+            camera_days: Option<f64>,
+            rows: u32,
+        }
+        let Ok(df) = self.species.deployment_overview() else {
+            return Ok("[]".to_string());
+        };
+        let text = |name: &str| df.column(name).and_then(|c| c.str().cloned());
+        let number = |name: &str| df.column(name).and_then(|c| c.f64().cloned());
+        let (deployment, latitude, longitude, camera_days) = (
+            text("deployment").map_err(to_js_error)?,
+            number("latitude").map_err(to_js_error)?,
+            number("longitude").map_err(to_js_error)?,
+            number("camera_days").map_err(to_js_error)?,
+        );
+        let rows = df.column("rows").and_then(|c| c.u32().cloned()).map_err(to_js_error)?;
+        let out: Vec<Row> = (0..df.height())
+            .map(|i| Row {
+                deployment: deployment.get(i).unwrap_or("").to_string(),
+                latitude: latitude.get(i),
+                longitude: longitude.get(i),
+                camera_days: camera_days.get(i),
+                rows: rows.get(i).unwrap_or(0),
+            })
+            .collect();
+        serde_json::to_string(&out).map_err(to_js_error)
+    }
+
+    /// The table's own taxonomy per species, before anything is added, most
+    /// rows first: `[{ species, rows, scientificName, classCN, orderCN,
+    /// familyCN, genusCN, rank }]` (strings or null).
+    pub fn species_overview_json(&self) -> Result<String, JsValue> {
+        let df = self.species.species_overview().map_err(to_js_error)?;
+        let species = df.column("species").and_then(|c| c.str().cloned()).map_err(to_js_error)?;
+        let rows = df.column("rows").and_then(|c| c.u32().cloned()).map_err(to_js_error)?;
+        let mut out = Vec::with_capacity(df.height());
+        for i in 0..df.height() {
+            let mut row = serde_json::Map::new();
+            row.insert("species".into(), species.get(i).unwrap_or("").into());
+            row.insert("rows".into(), rows.get(i).unwrap_or(0).into());
+            for (column, key) in [
+                ("mazeScientificName", "scientificName"),
+                ("classCN", "classCN"),
+                ("orderCN", "orderCN"),
+                ("familyCN", "familyCN"),
+                ("genusCN", "genusCN"),
+                ("rank", "rank"),
+                ("protectLevelIUCN", "protectLevelIUCN"),
+                ("protectLevelRCB", "protectLevelRCB"),
+                ("protectLevelNationalKey", "protectLevelNationalKey"),
+            ] {
+                let value = df.column(column).ok().and_then(|c| c.str().ok()).and_then(|c| c.get(i));
+                row.insert(key.into(), value.map_or(serde_json::Value::Null, Into::into));
+            }
+            out.push(serde_json::Value::Object(row));
+        }
+        serde_json::to_string(&out).map_err(to_js_error)
+    }
+
     pub fn has_taxonomy(&self) -> bool { self.species.has_taxonomy() }
 
     /// Distinct values for one taxon level (`class`/`family`/`genus`/`species`)
@@ -193,7 +339,6 @@ impl WasmExplorer {
         collections: String,
         deployments: String,
         taxon_filters_json: String,
-        hide_non_animals: bool,
     ) -> Result<String, JsValue> {
         let values = self
             .species
@@ -203,7 +348,6 @@ impl WasmExplorer {
                 &parse_str_list(&collections)?,
                 &parse_str_list(&deployments)?,
                 &parse_taxon_filters(&taxon_filters_json)?,
-                hide_non_animals,
             )
             .map_err(to_js_error)?;
         serde_json::to_string(&values).map_err(to_js_error)
@@ -218,7 +362,6 @@ impl WasmExplorer {
         deployments: String,
         sort_metric: String,
         taxon_filters_json: String,
-        hide_non_animals: bool,
     ) -> Result<String, JsValue> {
         let df = self
             .species
@@ -228,7 +371,6 @@ impl WasmExplorer {
                 &parse_str_list(&deployments)?,
                 &sort_metric,
                 &parse_taxon_filters(&taxon_filters_json)?,
-                hide_non_animals,
             )
             .map_err(to_js_error)?;
         species_stats_to_json(&df)
@@ -243,7 +385,6 @@ impl WasmExplorer {
         deployments: String,
         metric: String,
         taxon_filters_json: String,
-        hide_non_animals: bool,
         theme: String,
     ) -> Result<String, JsValue> {
         let df = self
@@ -254,7 +395,6 @@ impl WasmExplorer {
                 &parse_str_list(&deployments)?,
                 &metric,
                 &parse_taxon_filters(&taxon_filters_json)?,
-                hide_non_animals,
             )
             .map_err(to_js_error)?;
         render::species_bar_svg(&df, &metric, parse_theme(&theme)).map_err(to_js_error)
@@ -502,6 +642,14 @@ fn species_stats_to_json(df: &DataFrame) -> Result<String, JsValue> {
         genus_cn: Option<String>,
         #[serde(rename = "scientificName", skip_serializing_if = "Option::is_none")]
         scientific_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rank: Option<String>,
+        #[serde(rename = "protectLevelIUCN", skip_serializing_if = "Option::is_none")]
+        iucn: Option<String>,
+        #[serde(rename = "protectLevelRCB", skip_serializing_if = "Option::is_none")]
+        red_list_china: Option<String>,
+        #[serde(rename = "protectLevelNationalKey", skip_serializing_if = "Option::is_none")]
+        national_key: Option<String>,
     }
     let species = df.column("species").map_err(to_js_error)?.str().map_err(to_js_error)?;
     let detections = df.column("detections").map_err(to_js_error)?.u32().map_err(to_js_error)?;
@@ -513,6 +661,10 @@ fn species_stats_to_json(df: &DataFrame) -> Result<String, JsValue> {
     let family_cn = str_col("familyCN");
     let genus_cn = str_col("genusCN");
     let scientific_name = str_col("mazeScientificName");
+    let rank = str_col("rank");
+    let iucn = str_col("protectLevelIUCN");
+    let red_list_china = str_col("protectLevelRCB");
+    let national_key = str_col("protectLevelNationalKey");
     let opt = |c: &Option<polars::prelude::StringChunked>, i: usize| {
         c.as_ref().and_then(|s| s.get(i)).filter(|v| !v.is_empty()).map(str::to_string)
     };
@@ -526,6 +678,10 @@ fn species_stats_to_json(df: &DataFrame) -> Result<String, JsValue> {
             family_cn: opt(&family_cn, i),
             genus_cn: opt(&genus_cn, i),
             scientific_name: opt(&scientific_name, i),
+            rank: opt(&rank, i),
+            iucn: opt(&iucn, i),
+            red_list_china: opt(&red_list_china, i),
+            national_key: opt(&national_key, i),
         })
         .collect();
     serde_json::to_string(&rows).map_err(to_js_error)

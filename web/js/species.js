@@ -13,6 +13,12 @@ import {
     showTimePlaceholders,
     timeScopeSection,
 } from "./time.js";
+import {
+    applySpeciesInfoText,
+    excludeSpecies,
+    excludedSpecies,
+    initSpeciesInfo,
+} from "./species-info.js";
 import { csvCell, escAttr, escHtml } from "./util.js";
 
 // Static text for the species-analysis panel (kept in one place so both
@@ -54,7 +60,6 @@ export function applySpeciesText() {
                 "taxon_" + el.dataset.taxonLabel,
             );
         });
-    set("species-hide-label", t("species", "hide_nonanimals"));
     const search = document.getElementById("species-table-search");
     if (search)
         search.placeholder = t("species", "filter_placeholder");
@@ -63,23 +68,8 @@ export function applySpeciesText() {
     set("species-activity-title", t("species", "activity_title"));
     set("species-activity-copy", t("species", "activity_copy"));
     set("species-map-title", t("species", "map_title"));
-    const mapCopy = document.getElementById("species-map-copy");
-    if (mapCopy) {
-        // Rebuild from spans so the <code>-styled column names survive; the
-        // prefix/suffix are trusted i18n strings (no markup).
-        mapCopy.textContent = "";
-        mapCopy.append(t("species", "map_copy_prefix"));
-        ["latitude", "longitude", "camera_days"].forEach(
-            (name, i) => {
-                if (i) mapCopy.append(", ");
-                const code = document.createElement("span");
-                code.className = "mono";
-                code.textContent = name;
-                mapCopy.append(code);
-            },
-        );
-        mapCopy.append(t("species", "map_copy_suffix"));
-    }
+    set("species-map-copy", t("species", "map_copy"));
+    applySpeciesInfoText();
 }
 
 export const spEl = {
@@ -98,9 +88,6 @@ export const spEl = {
         "species-deployment-hint",
     ),
     taxon: document.getElementById("species-taxon"),
-    hideNonAnimals: document.getElementById(
-        "species-hide-nonanimals",
-    ),
     statLine: document.getElementById("species-stat-line"),
     frame: document.getElementById("species-frame"),
     tableWrap: document.getElementById("species-table-wrap"),
@@ -132,7 +119,6 @@ const speciesState = {
         genus: new Set(),
         species: new Set(),
     },
-    hideNonAnimals: true,
     metric: "detections",
     rows: [],
     sort: { key: "detections", dir: "desc" },
@@ -209,10 +195,24 @@ export function initSpeciesMode() {
     spEl.project.closest(".control").hidden = projects.length < 2;
     speciesState.project = projects[0];
     loadProjectFilters();
+    initSpeciesInfo(onInfoChanged);
     if (!speciesState.wired) {
         wireSpeciesControls();
         speciesState.wired = true;
     }
+}
+
+// Added deployment info or taxonomy: the taxon filters may appear, and keep
+// what is still chosen; the counts, chart and map redraw.
+function onInfoChanged() {
+    if (selectedSpecies && excludedSpecies().some((s) => s.species === selectedSpecies)) selectedSpecies = null;
+    const hasTaxonomy = state.explorer.has_taxonomy();
+    spEl.taxon.classList.toggle("hidden", !hasTaxonomy);
+    if (hasTaxonomy) {
+        ensureTaxonWidgets();
+        refreshTaxonLevels(TAXON_LEVELS);
+    }
+    renderSpecies();
 }
 
 function loadProjectFilters() {
@@ -349,7 +349,6 @@ function refreshTaxonLevels(levels) {
                 collections,
                 deployments,
                 taxonFiltersJson(),
-                speciesState.hideNonAnimals,
             ),
         );
         populateMs(level, values);
@@ -431,11 +430,6 @@ function wireSpeciesControls() {
     });
     spEl.tableSearch.addEventListener("input", renderSpeciesTable);
     spEl.tableExport.addEventListener("click", exportSpeciesCsv);
-    spEl.hideNonAnimals.addEventListener("change", () => {
-        speciesState.hideNonAnimals = spEl.hideNonAnimals.checked;
-        refreshTaxonLevels(TAXON_LEVELS);
-        renderSpecies();
-    });
 }
 
 export function renderSpecies() {
@@ -450,14 +444,13 @@ export function renderSpecies() {
     ]);
     const metric = speciesState.metric;
     const taxonFilters = taxonFiltersJson();
-    const hideNonAnimals = speciesState.hideNonAnimals;
     const summary = JSON.parse(
         state.explorer.project_summary_json(project),
     );
     spEl.statLine.textContent =
         !summary.collections.length && !summary.deployments.length
             ? ""
-            : t("species", "stat", {
+            : t("species", summary.collections.length ? "stat" : "stat_deployments", {
             c: summary.collections.length,
             d: summary.deployments.length,
         }) +
@@ -475,7 +468,6 @@ export function renderSpecies() {
             deployments,
             metric,
             taxonFilters,
-            hideNonAnimals,
             chartTheme(),
         );
         mountSvg(spEl.frame, svg, { zoomable: true });
@@ -489,11 +481,11 @@ export function renderSpecies() {
             deployments,
             metric,
             taxonFilters,
-            hideNonAnimals,
         ),
     );
     speciesState.sort = { key: metric, dir: "desc" };
     renderSpeciesTable();
+    renderExcluded();
     renderSpeciesActivity(); // keep the per-species insights in sync with filters
     renderSpeciesMap();
 }
@@ -504,7 +496,7 @@ function renderSpeciesTable() {
         (r) => r.captures != null,
     );
     const { key, dir } = speciesState.sort;
-    const strKey = (k) => k === "species" || k === "scientificName";
+    const strKey = (k) => k === "species" || k === "scientificName" || k.startsWith("protectLevel");
     const rows = speciesState.rows
         .filter(
             (r) =>
@@ -533,28 +525,42 @@ function renderSpeciesTable() {
     ];
     if (hasCap)
         cols.push(["captures", t("species", "col_captures")]);
-    const ths = cols
-        .map(
-            ([k, label]) =>
-                `<th data-key="${k}" class="${key === k ? (dir === "asc" ? "sorted-asc" : "sorted-desc") : ""}">${escHtml(label)}</th>`,
-        )
-        .join("");
+    // Protection levels, for the columns the taxonomy has.
+    const levels = [
+        ["protectLevelNationalKey", "col_national"],
+        ["protectLevelIUCN", "col_iucn"],
+        ["protectLevelRCB", "col_rcb"],
+    ].filter(([k]) => speciesState.rows.some((r) => r[k]));
+    for (const [k, label] of levels) cols.push([k, t("species", label)]);
+    const ths =
+        cols
+            .map(
+                ([k, label]) =>
+                    `<th data-key="${k}" class="${key === k ? (dir === "asc" ? "sorted-asc" : "sorted-desc") : ""}">${escHtml(label)}</th>`,
+            )
+            .join("") + `<th class="mark-col"><span class="sr-only">${escHtml(t("species", "exclude"))}</span></th>`;
+    const excludeButton = (name) =>
+        `<button type="button" class="link-button species-exclude" title="${escAttr(t("species", "exclude_hint"))}" aria-label="${escAttr(`${t("species", "exclude")}: ${name}`)}">${escHtml(t("species", "exclude"))}</button>`;
     const trs = rows
         .map(
             (r) =>
-                `<tr data-species="${escAttr(r.species)}" class="${r.species === selectedSpecies ? "selected" : ""}"><td>${escHtml(r.species)}</td><td class="sci">${escHtml(r.scientificName || "")}</td><td>${r.detections}</td>${hasCap ? `<td>${r.captures ?? ""}</td>` : ""}</tr>`,
+                `<tr data-species="${escAttr(r.species)}" class="${r.species === selectedSpecies ? "selected" : ""}"><td>${escHtml(r.species)}</td><td class="sci">${escHtml(r.scientificName || "")}</td><td>${r.detections}</td>${hasCap ? `<td>${r.captures ?? ""}</td>` : ""}${levels.map(([k]) => `<td>${escHtml(r[k] || "")}</td>`).join("")}<td class="mark-col">${excludeButton(r.species)}</td></tr>`,
         )
         .join("");
     spEl.tableWrap.innerHTML = `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
     spEl.tableWrap
         .querySelectorAll("tbody tr")
         .forEach((tr) =>
-            tr.addEventListener("click", () =>
-                selectSpeciesRow(tr.dataset.species),
-            ),
+            tr.addEventListener("click", (event) => {
+                if (event.target.closest(".species-exclude")) return;
+                selectSpeciesRow(tr.dataset.species);
+            }),
         );
+    spEl.tableWrap.querySelectorAll(".species-exclude").forEach((button) =>
+        button.addEventListener("click", () => excludeSpecies(button.closest("tr").dataset.species, true)),
+    );
     updateOpenTimeButton();
-    spEl.tableWrap.querySelectorAll("th").forEach((th) =>
+    spEl.tableWrap.querySelectorAll("th[data-key]").forEach((th) =>
         th.addEventListener("click", () => {
             const k = th.dataset.key;
             if (speciesState.sort.key === k)
@@ -571,6 +577,27 @@ function renderSpeciesTable() {
         }),
     );
 }
+
+// The species left out of the counts, each a button that counts it again;
+// the taglist's non-animals, left out by default, say so.
+function renderExcluded() {
+    const line = document.getElementById("species-excluded");
+    const excluded = excludedSpecies();
+    line.hidden = !excluded.length;
+    line.innerHTML = excluded.length
+        ? `<span>${escHtml(t("species", "excluded_line"))}</span>${excluded
+              .map(
+                  ({ species, nonAnimal }) =>
+                      `<button type="button" data-species="${escAttr(species)}" title="${escAttr(t("species", "include_hint"))}">${escHtml(species)}${nonAnimal ? ` <span class="why">${escHtml(t("species", "non_animal"))}</span>` : ""}</button>`,
+              )
+              .join("")}`
+        : "";
+}
+
+document.getElementById("species-excluded").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-species]");
+    if (button) excludeSpecies(button.dataset.species, false);
+});
 
 function exportSpeciesCsv() {
     const hasCap = speciesState.rows.some(
@@ -675,14 +702,19 @@ function renderSpeciesMap() {
         state.explorer &&
         typeof state.explorer.map_available === "function" &&
         state.explorer.map_available();
-    // Only offered when the CSV has coordinates. Kept visible in
-    // species mode (base map + prompt) so the header "Abundance" link
-    // always has a target.
-    if (spEl.section.classList.contains("hidden") || !available) {
+    // Kept visible in species mode (base map + prompt) so the header
+    // "Abundance" link always has a target. Without coordinates it says
+    // where to add them.
+    if (spEl.section.classList.contains("hidden")) {
         sec.classList.add("hidden");
         return;
     }
     sec.classList.remove("hidden");
+    const mapEl = document.getElementById("species-map");
+    const note = document.getElementById("species-map-note");
+    mapEl.hidden = !available;
+    note.textContent = available ? "" : t("species", "map_no_coords");
+    if (!available) return;
     document.getElementById("species-map-title").textContent =
         t("species", "map_title") +
         (selectedSpecies ? ` — ${selectedSpecies}` : "");
@@ -727,8 +759,15 @@ function renderSpeciesMap() {
     } catch (e) {
         return;
     }
-    points = points.filter((p) => p.lat != null && p.lon != null);
-    const cells = gridRai(points, 5);
+    // A deployment without a place, or without the days it worked, can't
+    // be counted: its events have no cell or no effort to divide by.
+    const usable = points.filter((p) => p.lat != null && p.lon != null && p.camera_days > 0);
+    if (usable.length < points.length)
+        note.textContent = t("species", "map_left_out", {
+            n: points.length - usable.length,
+            total: points.length,
+        });
+    const cells = gridRai(usable, 5);
 
     if (speciesMapLayer) speciesMapLayer.remove();
     speciesMapLayer = L.layerGroup().addTo(speciesMap);
