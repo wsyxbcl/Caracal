@@ -1510,6 +1510,16 @@ tr:hover .link-button.species-exclude,
     .rv-layout {
         grid-template-columns: 250px minmax(0, 1fr);
     }
+    /* The files decide the row's height; the filters fill it and scroll
+       within it rather than running on below the files. */
+    .rv-filters {
+        contain: size;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-gutter: stable;
+        padding-right: 6px;
+    }
 }
 .rv-main {
     min-width: 0;
@@ -1545,9 +1555,12 @@ tr:hover .link-button.species-exclude,
     font-weight: 600;
 }
 .rv-facet-list {
-    max-height: 220px;
-    overflow: auto;
     display: grid;
+}
+.rv-facet-more {
+    justify-self: start;
+    margin-top: 2px;
+    font-size: 0.85rem;
 }
 .rv-facet-search,
 .rv-level,

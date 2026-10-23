@@ -67,6 +67,10 @@ let note = null; // { kind, n }
 let editor = null; // { index, field } of an open "add" box
 let facetLists = {}; // facet -> values, in the order shown
 let facetQuery = {}; // facet -> search text
+let facetOpen = {}; // facet -> true when its long list shows every value
+// A long list shows its first values (and any ticked) until asked for all,
+// so the filters scroll as one column, not a list inside a list.
+const FACET_SHOWN = 8;
 let wired = false;
 let view = readView(); // "grid" | "table"
 let grid = null; // VirtualGrid
@@ -325,10 +329,7 @@ function renderSummary(counts) {
 }
 
 function renderFilters(counts) {
-    const scroll = {};
-    for (const list of el.filters.querySelectorAll("[data-list]")) {
-        scroll[list.dataset.list] = list.scrollTop;
-    }
+    const scrollTop = el.filters.scrollTop;
     const source = JSON.parse(session.deployment_source_json());
     const blocks = [];
 
@@ -366,9 +367,17 @@ function renderFilters(counts) {
         const query = (facetQuery[facet] || "").toLowerCase();
         const visible = values.filter(([v]) => !query || v.toLowerCase().includes(query));
         facetLists[facet] = visible.map(([v]) => v);
-        const rows = visible.map(([v, n], i) =>
-            checkRow(facet, String(i), v === "" ? none : v, n, filters[facet].includes(v), v === ""),
-        );
+        // A search shows every match; otherwise a long list is cut short.
+        const long = !query && visible.length > FACET_SHOWN + 2;
+        const rows = visible
+            .map(([v, n], i) => ({ v, n, i }))
+            .filter(({ v, i }) => !long || facetOpen[facet] || i < FACET_SHOWN || filters[facet].includes(v))
+            .map(({ v, n, i }) => checkRow(facet, String(i), v === "" ? none : v, n, filters[facet].includes(v), v === ""));
+        const more = long
+            ? `<button type="button" class="link-button rv-facet-more" data-action="facet-more" data-facet="${facet}">${escHtml(
+                  t("review", facetOpen[facet] ? "show_fewer" : "show_all", { n: visible.length.toLocaleString() }),
+              )}</button>`
+            : "";
         const search =
             values.length > 12
                 ? `<input type="search" class="rv-facet-search" data-search="${facet}" placeholder="${escAttr(t("review", "search"))}" value="${escAttr(facetQuery[facet] || "")}">`
@@ -382,7 +391,7 @@ function renderFilters(counts) {
         blocks.push(`<fieldset class="rv-facet">
             <legend>${escHtml(t("review", facet))}</legend>
             ${levelControl}${search}
-            <div class="rv-facet-list" data-list="${facet}">${rows.join("")}</div>
+            <div class="rv-facet-list" data-list="${facet}">${rows.join("")}</div>${more}
         </fieldset>`);
     }
 
@@ -409,12 +418,10 @@ function renderFilters(counts) {
 
     const active = document.activeElement?.dataset?.search;
     el.filters.innerHTML = blocks.join("");
-    for (const list of el.filters.querySelectorAll("[data-list]")) {
-        list.scrollTop = scroll[list.dataset.list] || 0;
-    }
+    el.filters.scrollTop = scrollTop;
     if (active) {
         const input = el.filters.querySelector(`[data-search="${active}"]`);
-        input?.focus();
+        input?.focus({ preventScroll: true });
         input?.setSelectionRange(input.value.length, input.value.length);
     }
 }
@@ -1502,9 +1509,15 @@ function wire() {
     el.filters.addEventListener("click", (event) => {
         const button = event.target.closest("[data-action]");
         if (!button) return;
+        if (button.dataset.action === "facet-more") {
+            facetOpen[button.dataset.facet] = !facetOpen[button.dataset.facet];
+            render();
+            return;
+        }
         if (button.dataset.action === "clear-filters") {
             filters = noFilters();
             facetQuery = {};
+            facetOpen = {};
         } else {
             return;
         }
