@@ -7,6 +7,7 @@ import {
 } from "../trap_info_export.js";
 import { deploymentInfo } from "./species-info.js";
 import {
+    highlightDeployment,
     mountSvg,
     openFullscreen,
     setDeploymentAxisHost,
@@ -195,6 +196,7 @@ export function populateControls() {
 
     bucketSelect.value = state.metadata.default_bucket;
     deploymentSelect.value = state.metadata.default_deployment;
+    highlightDeployment(null);
     // Restore controls that the path-level fallback may have hidden.
     bucketSelect.closest(".control").classList.remove("hidden");
     deploymentSelect.closest(".control").classList.remove("hidden");
@@ -423,6 +425,7 @@ deploymentSelect.addEventListener("change", async () => {
     if (!state.explorer) {
         return;
     }
+    highlightDeployment(deploymentSelect.value);
     try {
         await renderDetail();
     } catch (error) {

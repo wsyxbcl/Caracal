@@ -248,14 +248,26 @@ function highlightDeploymentRow(frame, deployment) {
     frame._activeDeploymentHighlight = deployment;
 }
 
-function toggleDeploymentRowHighlight(frame, deployment) {
-    if (frame._activeDeploymentHighlight === deployment) {
-        clearDeploymentRowHighlight(frame);
-        return false;
-    }
+// The deployment picked last, from a heatmap row or the detail chart's
+// menu. Every heatmap with row highlighting marks the same one, including a
+// chart drawn later (another bucket, fullscreen).
+let pickedDeployment = null;
+const rowHighlightFrames = new Set();
 
-    highlightDeploymentRow(frame, deployment);
-    return true;
+function showPickedDeployment(frame) {
+    if (!frame.querySelector("svg")) return;
+    if (pickedDeployment) highlightDeploymentRow(frame, pickedDeployment);
+    else clearDeploymentRowHighlight(frame);
+}
+
+export function highlightDeployment(deployment) {
+    pickedDeployment = deployment || null;
+    for (const frame of rowHighlightFrames) showPickedDeployment(frame);
+}
+
+// Picking the marked row again clears the mark everywhere.
+function toggleDeploymentRowHighlight(deployment) {
+    highlightDeployment(pickedDeployment === deployment ? null : deployment);
 }
 
 function decorateDeploymentAxis(frame, options = {}) {
@@ -280,7 +292,7 @@ function decorateDeploymentAxis(frame, options = {}) {
         node.style.textDecorationColor = "rgba(176, 84, 43, 0.35)";
         node.addEventListener("click", async () => {
             if (options.rowHighlight) {
-                toggleDeploymentRowHighlight(frame, label);
+                toggleDeploymentRowHighlight(label);
             }
             try {
                 await pick(label);
@@ -306,7 +318,7 @@ function decorateDeploymentAxis(frame, options = {}) {
                         return;
                     }
 
-                    toggleDeploymentRowHighlight(frame, deployment);
+                    toggleDeploymentRowHighlight(deployment);
                     try {
                         await pick(deployment);
                     } catch (error) {
@@ -686,6 +698,12 @@ export function mountSvg(frame, svgMarkup, options = {}) {
 
     if (options.deploymentAxis) {
         decorateDeploymentAxis(frame, options);
+    }
+    if (options.rowHighlight) {
+        rowHighlightFrames.add(frame);
+        showPickedDeployment(frame);
+    } else {
+        rowHighlightFrames.delete(frame);
     }
 
     if (options.zoomable) {
