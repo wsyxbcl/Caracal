@@ -341,6 +341,14 @@ function addZoomControls(frame, options = {}) {
                 <button type="button" class="tool-button" data-role="zoom-reset">${t("chart", "reset")}</button>
                 ${options.fullscreenable ? `<button type="button" class="tool-button" data-role="fullscreen">${t("chart", "fullscreen")}</button>` : ""}
                 <span class="tool-label">${t("chart", "zoom_hint")}</span>
+                ${
+                    options.saveAs
+                        ? `<span class="tool-save">
+                            <button type="button" class="tool-button" data-role="save-svg">${t("chart", "save_svg")}</button>
+                            <button type="button" class="tool-button" data-role="save-png">${t("chart", "save_png")}</button>
+                          </span>`
+                        : ""
+                }
             `;
 
     toolbar
@@ -377,6 +385,15 @@ function addZoomControls(frame, options = {}) {
                     options.onFullscreen();
                 }
             });
+    }
+
+    if (options.saveAs && !options.fullscreenMode) {
+        toolbar
+            .querySelector("[data-role='save-svg']")
+            .addEventListener("click", () => saveChart(frame, options.saveAs, "svg"));
+        toolbar
+            .querySelector("[data-role='save-png']")
+            .addEventListener("click", () => saveChart(frame, options.saveAs, "png"));
     }
 
     if (options.fullscreenMode) {
@@ -567,6 +584,76 @@ function localizeSvgTitles(svg) {
     }
 }
 
+// ---- saving a chart --------------------------------------------------------
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// The chart as charton drew it, without the page's highlights and zoom, on
+// the card's background (the page draws it on a transparent one), sized by
+// its own view box.
+function standaloneSvg(markup) {
+    const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+    const [x, y, width, height] = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+    svg.setAttribute("xmlns", SVG_NS);
+    svg.removeAttribute("style");
+    if (width > 0 && height > 0) {
+        svg.setAttribute("width", String(width));
+        svg.setAttribute("height", String(height));
+    }
+    const background = svg.ownerDocument.createElementNS(SVG_NS, "rect");
+    for (const [name, value] of [["x", x || 0], ["y", y || 0], ["width", width || "100%"], ["height", height || "100%"]]) {
+        background.setAttribute(name, String(value));
+    }
+    background.setAttribute("fill", getComputedStyle(document.body).getPropertyValue("--card").trim() || "#ffffff");
+    svg.insertBefore(background, svg.firstChild);
+    return { text: new XMLSerializer().serializeToString(svg), width, height };
+}
+
+// "<table>_<chart>.svg": the open table's name without its extension.
+function chartFileName(name, extension) {
+    const table = (document.getElementById("current-source-name")?.textContent || "").trim().replace(/\.[^.]+$/, "");
+    const safe = (text) => text.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "");
+    return `${[safe(table), safe(name)].filter(Boolean).join("_") || "chart"}.${extension}`;
+}
+
+function download(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function saveChart(frame, name, format) {
+    const markup = frame._svgMarkup;
+    if (!markup) return;
+    const { text, width, height } = standaloneSvg(markup);
+    const svgBlob = new Blob([text], { type: "image/svg+xml" });
+    if (format === "svg") {
+        download(svgBlob, chartFileName(name, "svg"));
+        return;
+    }
+    // PNG at twice the chart's size, so it stays sharp on a slide or a page.
+    const url = URL.createObjectURL(svgBlob);
+    try {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const scale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round((width || image.naturalWidth) * scale);
+        canvas.height = Math.round((height || image.naturalHeight) * scale);
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        if (png) download(png, chartFileName(name, "png"));
+    } catch (err) {
+        showError(String(err?.message || err));
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
 export function mountSvg(frame, svgMarkup, options = {}) {
     frame.classList.remove(
         "is-zoomable",
@@ -580,6 +667,7 @@ export function mountSvg(frame, svgMarkup, options = {}) {
     delete frame._rowHighlightRect;
     delete frame._activeDeploymentHighlight;
     delete frame._panState;
+    frame._svgMarkup = svgMarkup;
     frame.innerHTML = "";
 
     const stage = document.createElement("div");

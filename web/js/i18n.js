@@ -107,6 +107,8 @@ const I18N = {
             chart: "Chart",
             reset: "Reset",
             fullscreen: "Full screen",
+            save_svg: "Save SVG",
+            save_png: "Save PNG",
             close: "Close",
             zoom_workspace: "Zoom and pan in a larger workspace.",
             zoom_level:
@@ -466,6 +468,8 @@ const I18N = {
             chart: "图表",
             reset: "重置",
             fullscreen: "全屏",
+            save_svg: "保存 SVG",
+            save_png: "保存 PNG",
             close: "关闭",
             zoom_workspace: "可在更大的视图中缩放和平移。",
             zoom_level:

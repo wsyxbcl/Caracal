@@ -738,6 +738,12 @@ button.secondary:hover:not(:disabled) {
     font-size: 0.9rem;
 }
 
+.tool-save {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+}
+
 .tool-heading {
     font-family: var(--font-display);
     font-size: 1.05rem;

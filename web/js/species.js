@@ -475,7 +475,7 @@ export function renderSpecies() {
             taxonFilters,
             chartTheme(),
         );
-        mountSvg(spEl.frame, svg, { zoomable: true });
+        mountSvg(spEl.frame, svg, { zoomable: true, saveAs: `species_${metric}` });
     } catch (err) {
         spEl.frame.innerHTML = `<div class="placeholder">${escHtml((err && err.message) || err)}</div>`;
     }
@@ -804,6 +804,7 @@ function renderSpeciesActivity() {
         mountSvg(frame, svg, {
             zoomable: true,
             compact: !comparing && activity.view === "clock",
+            saveAs: comparing ? `activity_${species.join("_")}` : `activity_${activity.view}_${selectedSpecies}`,
         });
     } catch (e) {
         frame.innerHTML = `<div class="placeholder">${escHtml((e && e.message) || e)}</div>`;

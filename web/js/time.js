@@ -248,6 +248,7 @@ async function renderOverview() {
         chartTheme(),
     );
     mountSvg(overviewFrame, svgMarkup, {
+        saveAs: `overview_${bucketSelect.value}`,
         zoomable: true,
         deploymentAxis: true,
         rowHighlight: true,
@@ -272,6 +273,7 @@ async function renderDetail() {
         chartTheme(),
     );
     mountSvg(detailFrame, svgMarkup, {
+        saveAs: `detail_${deployment}`,
         zoomable: true,
         fullscreenable: true,
         onFullscreen: () =>
@@ -289,6 +291,7 @@ async function renderDetail() {
 async function renderHour() {
     const svgMarkup = state.explorer.render_hour_heatmap(chartTheme());
     mountSvg(hourFrame, svgMarkup, {
+        saveAs: "hour_of_day",
         zoomable: true,
         deploymentAxis: true,
         rowHighlight: true,
