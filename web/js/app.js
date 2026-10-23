@@ -1,7 +1,7 @@
 // Entry point: loads the wasm, reads the CSV, and wires the page together.
 
 import init, { WasmExplorer } from "../pkg/serval_charton_web.js";
-import { applyAddedInfo } from "./species-info.js";
+import { applyAddedInfo, keepAddedInfoFor } from "./species-info.js";
 import { closeFullscreen, fullscreenShell } from "./chart-frame.js";
 import {
     clearError,
@@ -363,11 +363,14 @@ async function loadExplorer(
     // later per scope for a big one. Both are built before anything on the
     // page changes, so a table that fails leaves the open one as it was.
     const nextExplorer = new WasmExplorer(csvText, pathIndex);
-    applyAddedInfo(nextExplorer);
+    // What was added to the open table, if this is it (a reload, another
+    // path level); another table starts with nothing added.
+    applyAddedInfo(nextExplorer, currentTable?.key);
     const light = JSON.parse(nextExplorer.light_metadata_json());
     const lazy = light.has_collection && light.deployments > LAZY_TIME_THRESHOLD;
     const full = lazy ? null : JSON.parse(nextExplorer.metadata_json());
     analysisTable = currentTable;
+    keepAddedInfoFor(currentTable?.key);
 
     state.explorer = nextExplorer;
     state.metadata = light;
@@ -463,7 +466,7 @@ async function reloadCurrentSource() {
     clearError();
 
     if (lastSource.kind === "bridge") {
-        await openFromBridge(lastSource.base, lastSource.path, lastPathIndex);
+        await openFromBridge(lastSource.base, lastSource.path, lastPathIndex, { reload: true });
         return;
     }
 
@@ -477,16 +480,23 @@ async function reloadCurrentSource() {
                 handle: lastSource.handle,
             },
             lastPathIndex,
+            { reload: true },
         );
         return;
     }
 
+    // No handle to read again: the reader picks the file once more, and the
+    // same name counts as the same table, keeping what was added to it.
+    reloading = lastSourceLabel;
     csvUploadInput.click();
 }
 
+let reloading = null; // the table Reload asked the file input for
+
 // Read a picked or dropped file and open it in the current mode. The charts
-// are built now unless Review is open; Review never needs them.
-async function loadTable(file, source, pathIndex = -1) {
+// are built now unless Review is open; Review never needs them. `reload`:
+// the open table read again, which keeps what was added to it.
+async function loadTable(file, source, pathIndex = -1, { reload = false } = {}) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     let csvText;
     try {
@@ -496,7 +506,8 @@ async function loadTable(file, source, pathIndex = -1) {
         return;
     }
     const previous = currentTable;
-    currentTable = { bytes, name: file.name, text: csvText, source, pathIndex };
+    const key = reload && previous ? previous.key : Symbol(file.name);
+    currentTable = { key, bytes, name: file.name, text: csvText, source, pathIndex };
     spEl.switch.classList.remove("hidden");
     const wanted = incoming.mode;
     incoming = { mode: null, table: null, source: null };
@@ -539,14 +550,21 @@ async function loadTable(file, source, pathIndex = -1) {
 }
 
 async function loadFromFile(file) {
+    const reload = Boolean(file) && file.name === reloading;
+    reloading = null;
     if (!file) {
         return;
     }
     try {
-        await loadTable(file, {
-            kind: "upload",
-            label: file.name,
-        });
+        await loadTable(
+            file,
+            {
+                kind: "upload",
+                label: file.name,
+            },
+            reload ? lastPathIndex : -1,
+            { reload },
+        );
     } catch (error) {
         reportLoadError(error);
     }
@@ -556,10 +574,14 @@ csvUploadInput.addEventListener("change", async (event) => {
     await loadFromFile(event.target.files?.[0]);
     event.target.value = "";
 });
+csvUploadInput.addEventListener("cancel", () => {
+    reloading = null;
+});
 
 // Pick a CSV: uses the native file picker (with a reusable handle where
 // supported) so an uploaded source can be reloaded from disk.
 async function chooseCsv() {
+    reloading = null;
     try {
         await openLocalCsvFromDisk();
     } catch (error) {
@@ -825,7 +847,7 @@ function linkNoteText() {
 
 // The table Waxbill serves: `info` first, so the browser's one question about
 // reaching this computer comes with the note above on screen.
-async function openFromBridge(base, hint, pathIndex = -1) {
+async function openFromBridge(base, hint, pathIndex = -1, options = {}) {
     const ask = async (what) => {
         const response = await fetch(base + what, { cache: "no-store" });
         if (!response.ok) throw new Error(`${what}: ${response.status}`);
@@ -849,7 +871,7 @@ async function openFromBridge(base, hint, pathIndex = -1) {
         }
         return;
     }
-    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint }, pathIndex);
+    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint }, pathIndex, options);
 }
 
 // The link's table and source stay in the address while their table is open

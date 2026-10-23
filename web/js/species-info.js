@@ -17,6 +17,12 @@ import { downloadTrapInfoTemplate } from "../trap_info_export.js";
 // out; `included`: non-animals (taglist rank null, left out by default) the
 // reader counts after all.
 const added = { deployments: new Map(), species: new Map(), excluded: new Set(), included: new Set() };
+const NOTHING_ADDED = { deployments: new Map(), species: new Map(), excluded: new Set(), included: new Set() };
+// The table all this was added to: app.js keys each table it opens, and a
+// table read again (Reload, another path level) keeps its key. Another
+// table starts with nothing added, so one survey's deployment D1 never
+// takes another's coordinates.
+let owner;
 
 const DEPLOYMENT_COLUMNS = ["latitude", "longitude", "camera_days"];
 export const PROTECTION_COLUMNS = ["protectLevelNationalKey", "protectLevelIUCN", "protectLevelRCB"];
@@ -49,7 +55,7 @@ export function deploymentInfo(name) {
     return merged(ownRow, added.deployments.get(name), DEPLOYMENT_COLUMNS);
 }
 
-const speciesInfo = (row) => merged(row, added.species.get(row.species), TAXON_COLUMNS);
+const speciesInfo = (row, from = added) => merged(row, from.species.get(row.species), TAXON_COLUMNS);
 
 const nonAnimal = (row) => row.rank === "null";
 
@@ -58,8 +64,8 @@ function isNonAnimal(name) {
     return nonAnimal(speciesInfo(ownRow));
 }
 
-const excludedRow = (row) =>
-    added.excluded.has(row.species) || (nonAnimal(speciesInfo(row)) && !added.included.has(row.species));
+const excludedRow = (row, from = added) =>
+    from.excluded.has(row.species) || (nonAnimal(speciesInfo(row, from)) && !from.included.has(row.species));
 
 const isExcluded = (name) => excludedRow(own.species.find((s) => s.species === name) || { species: name });
 
@@ -80,17 +86,20 @@ function setExcluded(name, exclude) {
 /// The table's species left out of the counts, by name: [{ species, nonAnimal }].
 export function excludedSpecies() {
     return own.species
-        .filter(excludedRow)
+        .filter((row) => excludedRow(row))
         .map((s) => s.species)
         .sort()
         .map((species) => ({ species, nonAnimal: isNonAnimal(species) }));
 }
 
-/// Hand the added info to an explorer (a newly opened table, or after a change).
-export function applyAddedInfo(explorer) {
+/// Hand the added info to an explorer: a newly opened table (`key` from
+/// app.js), or the open one after a change. Another table than the one it
+/// was added to gets nothing added, only its own non-animals left out.
+export function applyAddedInfo(explorer, key = owner) {
     if (!explorer?.set_deployment_info) return;
-    const deployments = [...added.deployments].map(([deployment, v]) => ({ deployment, ...v }));
-    const species = [...added.species].map(([name, v]) => ({ species: name, ...v }));
+    const from = key === owner ? added : NOTHING_ADDED;
+    const deployments = [...from.deployments].map(([deployment, v]) => ({ deployment, ...v }));
+    const species = [...from.species].map(([name, v]) => ({ species: name, ...v }));
     explorer.set_deployment_info(JSON.stringify(deployments));
     explorer.set_taxonomy(JSON.stringify(species));
     // A table just opened has its own non-animals.
@@ -100,7 +109,17 @@ export function applyAddedInfo(explorer) {
             : explorer.species_available()
               ? JSON.parse(explorer.species_overview_json())
               : [];
-    explorer.set_excluded(JSON.stringify(ownSpecies.filter(excludedRow).map((s) => s.species)));
+    explorer.set_excluded(JSON.stringify(ownSpecies.filter((row) => excludedRow(row, from)).map((s) => s.species)));
+}
+
+/// The table now open in the analysis views: if it is not the one the info
+/// was added to, forget the info (called once the table has opened, so one
+/// that fails to open leaves it).
+export function keepAddedInfoFor(key) {
+    if (key === owner) return;
+    owner = key;
+    for (const part of Object.values(added)) part.clear();
+    lastResult = null;
 }
 
 /// Read the open table's own values and show the card. `changed` is called
@@ -131,7 +150,7 @@ export function deploymentGaps() {
 
 function renderStatus() {
     const deps = own.deployments.map((d) => deploymentInfo(d.deployment));
-    const species = own.species.map(speciesInfo);
+    const species = own.species.map((row) => speciesInfo(row));
     const depRow = document.getElementById("info-deployments");
     depRow.hidden = !deps.length;
     el.depStatus.textContent = t("info", "dep_status", {
