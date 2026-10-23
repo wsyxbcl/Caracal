@@ -248,6 +248,7 @@ export async function importFile(kind, file) {
                   key: result.unmatched.length ? "dep_imported_some" : "dep_imported",
                   params: {
                       file: file.name,
+                      column: String(result.key).trim(),
                       rows: result.rows,
                       matched: result.matched,
                       n: result.entries.size,
@@ -256,7 +257,7 @@ export async function importFile(kind, file) {
               }
             : {
                   key: "tax_imported",
-                  params: { file: file.name, n: result.matched, total: names.length },
+                  params: { file: file.name, column: String(result.key).trim(), n: result.matched, total: names.length },
               };
     commit(true);
 }

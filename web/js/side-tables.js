@@ -27,8 +27,8 @@ export const TAXON_FIELDS = {
     exclude: ["exclude", "excluded", "排除"],
 };
 
-// Names of the column that names a deployment or a species. Any column can be
-// the key (see keyColumn); these only help find the header row.
+// Names of the column that names a deployment or a species, in the order
+// they win a tie (see keyColumn); they also help find the header row.
 const DEPLOYMENT_KEYS = ["deploymentname", "deploymentid", "deployment", "locationname", "locationid", "相机位点名称", "位点"];
 const TAXON_KEYS = ["tag", "tagcn", "species", "mazenamecn", "mazenameen", "物种"];
 
@@ -57,15 +57,21 @@ function fieldColumns(names, fields) {
     return out;
 }
 
-// The column whose values name the most of the open table's deployments or
-// species. `lookup(value)` returns the ones a value names.
-function keyColumn(names, body, lookup) {
-    let best = { index: -1, matched: 0 };
-    names.forEach((_, index) => {
+// The column that names the deployment or the species: only one whose
+// header says so (`keys`), never a column of values such as latitude, whose
+// numbers can look like deployment names. Of several, the one whose values
+// name the most of the open table's (a taglist names a species in tag,
+// tagCN or mazeNameEN); on a tie, the first in `keys`. `lookup(value)`
+// returns the ones a value names. { index: -1 } when no header names one.
+function keyColumn(names, body, lookup, keys) {
+    let best = { index: -1, matched: -1, rank: Infinity };
+    names.forEach((name, index) => {
+        const rank = keys.indexOf(name);
+        if (rank < 0) return;
         const matched = body.filter((row) => lookup(row[index]).length).length;
-        if (matched > best.matched) best = { index, matched };
+        if (matched > best.matched || (matched === best.matched && rank < best.rank)) best = { index, matched, rank };
     });
-    return best.index;
+    return best;
 }
 
 const number = (value) => {
@@ -105,8 +111,9 @@ export function matchDeployments(rows, deployments) {
         if (cut > 0) add(loose, norm(deployment.slice(0, cut)), deployment);
     }
     const lookup = (value) => exact.get(norm(value)) || loose.get(norm(value)) || [];
-    const key = keyColumn(names, body, lookup);
-    if (key < 0) return { error: "no_match", rows: body.length };
+    const { index: key, matched: hits } = keyColumn(names, body, lookup, DEPLOYMENT_KEYS);
+    if (key < 0) return { error: "no_key", rows: body.length };
+    if (!hits) return { error: "no_match", rows: body.length };
     const at = fieldColumns(names, DEPLOYMENT_FIELDS);
     const entries = new Map();
     const unmatched = [];
@@ -144,8 +151,9 @@ export function matchTaxonomy(rows, species) {
         const hit = index.get(norm(value));
         return hit ? [hit] : [];
     };
-    const key = keyColumn(names, body, lookup);
-    if (key < 0) return { error: "no_match", rows: body.length };
+    const { index: key, matched: hits } = keyColumn(names, body, lookup, TAXON_KEYS);
+    if (key < 0) return { error: "no_key", rows: body.length };
+    if (!hits) return { error: "no_match", rows: body.length };
     const at = fieldColumns(names, TAXON_FIELDS);
     const text = (row, field) => {
         const value = String(row[at[field]] ?? "").trim();
