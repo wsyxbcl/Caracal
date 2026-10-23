@@ -1,6 +1,12 @@
 // Read a small table a person brings along (a trap_info sheet, a Camtrap DP
-// deployments.csv, a taglist) as rows of text cells. CSV, or the first sheet
-// of an .xlsx, unzipped with the browser's own inflate.
+// deployments.csv, a taglist) as rows of text cells. CSV (UTF-8), or the
+// first sheet of an .xlsx, unzipped with the browser's own inflate.
+//
+// What an .xlsx gives: the first sheet only; each cell's stored value (a
+// formula's last result, as Excel saved it); shared and inline strings; dates
+// as "YYYY-MM-DD[ hh:mm:ss]" where the cell's number format is a date. Not
+// read: other sheets (never unpacked), merged cells (the value is in the
+// first), encrypted workbooks, .xls, and zip64 archives (over 4 GB).
 
 export async function readSheet(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -50,16 +56,20 @@ export function parseCsv(text) {
 }
 
 async function readXlsx(bytes) {
-    const files = await unzip(bytes);
-    const text = (name) => (files.has(name) ? new TextDecoder().decode(files.get(name)) : "");
-    const shared = [...text("xl/sharedStrings.xml").matchAll(/<si>([\s\S]*?)<\/si>/g)].map(
+    const zip = zipEntries(bytes);
+    const [workbook, rels] = await Promise.all([zip.text("xl/workbook.xml"), zip.text("xl/_rels/workbook.xml.rels")]);
+    const [sharedXml, stylesXml, sheet] = await Promise.all([
+        zip.text("xl/sharedStrings.xml"),
+        zip.text("xl/styles.xml"),
+        zip.text(firstSheetPath(workbook, rels)),
+    ]);
+    const shared = [...sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)].map(
         // Rich text splits a string into runs; phonetic hints (rPh) are not part of it.
         (m) => [...m[1].replace(/<rPh[\s\S]*?<\/rPh>/g, "").matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)]
             .map((t) => xmlText(t[1]))
             .join(""),
     );
-    const dateStyles = dateStyleIndexes(text("xl/styles.xml"));
-    const sheet = text(firstSheetPath(text("xl/workbook.xml"), text("xl/_rels/workbook.xml.rels")));
+    const dateStyles = dateStyleIndexes(stylesXml);
     const rows = [];
     for (const rowMatch of sheet.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
         const row = [];
@@ -149,15 +159,17 @@ function xmlText(s) {
         .replace(/&amp;/g, "&");
 }
 
-// The entries of a zip, from its central directory.
-async function unzip(bytes) {
+// The entries of a zip, from its central directory. `text(name)` inflates
+// that one entry when asked ("" when it is missing or packed some other way),
+// so a workbook's other sheets and pictures are never unpacked.
+function zipEntries(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let end = bytes.length - 22;
     while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
     if (end < 0) throw Object.assign(new Error("not a zip"), { code: "not_xlsx" });
     const count = view.getUint16(end + 10, true);
     let at = view.getUint32(end + 16, true);
-    const files = new Map();
+    const entries = new Map();
     for (let i = 0; i < count; i++) {
         const method = view.getUint16(at + 10, true);
         const size = view.getUint32(at + 20, true);
@@ -166,16 +178,25 @@ async function unzip(bytes) {
         const commentLength = view.getUint16(at + 32, true);
         const local = view.getUint32(at + 42, true);
         const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+        entries.set(name, { method, size, local });
         at += 46 + nameLength + extraLength + commentLength;
-        if (!/^(xl\/workbook\.xml|xl\/_rels\/|xl\/sharedStrings\.xml|xl\/styles\.xml|xl\/worksheets\/)/.test(name))
-            continue;
-        const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-        const data = bytes.subarray(start, start + size);
-        if (method === 0) files.set(name, data);
-        else if (method === 8)
-            files.set(name, new Uint8Array(await new Response(
-                new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")),
-            ).arrayBuffer()));
     }
-    return files;
+    return {
+        async text(name) {
+            const entry = entries.get(name);
+            if (!entry || (entry.method !== 0 && entry.method !== 8)) return "";
+            const { method, size, local } = entry;
+            const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+            const data = bytes.subarray(start, start + size);
+            const raw =
+                method === 0
+                    ? data
+                    : new Uint8Array(
+                          await new Response(
+                              new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")),
+                          ).arrayBuffer(),
+                      );
+            return new TextDecoder().decode(raw);
+        },
+    };
 }
