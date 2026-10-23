@@ -132,18 +132,40 @@ export async function open(nextTable) {
         return;
     }
     if (nextTable !== table) {
+        // Read the new table before letting go of the open one: a table that
+        // does not open leaves the open one, and its edits, as they were.
+        let next;
+        const t0 = performance.now();
+        try {
+            next = new ReviewSession(nextTable.bytes);
+        } catch (error) {
+            throw new Error(message(error));
+        }
+        buildMs = Math.round(performance.now() - t0);
         table = nextTable;
         level = null;
         // A table Waxbill serves comes with its media; another table does not
         // keep them.
         if (table.source?.kind === "bridge") link = { kind: "remote", base: table.source.base, label: "Waxbill" };
         else if (link?.kind === "remote") link = null;
-        build([]);
+        build([], next);
     }
     render();
 }
 
-function build(edits) {
+// Show the table's files afresh, from `next` or from a session read now at
+// the current level. False, with the open session kept, if it cannot be read.
+function build(edits, next = null) {
+    if (!next) {
+        const t0 = performance.now();
+        try {
+            next = new ReviewSession(table.bytes, level ?? undefined);
+        } catch (error) {
+            showError(message(error));
+            return false;
+        }
+        buildMs = Math.round(performance.now() - t0);
+    }
     if (viewing !== null) {
         viewing = null;
         el.viewer.classList.add("hidden");
@@ -155,7 +177,7 @@ function build(edits) {
     renderCopy();
     renderExport();
     session?.free();
-    session = null;
+    session = next;
     filters = noFilters();
     selected = new Set();
     page = 0;
@@ -163,15 +185,6 @@ function build(edits) {
     anchor = null;
     editor = null;
     note = null;
-    const t0 = performance.now();
-    try {
-        session = new ReviewSession(table.bytes, level ?? undefined);
-        buildMs = Math.round(performance.now() - t0);
-    } catch (error) {
-        showEmpty(message(error));
-        showError(message(error));
-        return;
-    }
     clearError();
     const saved = edits.length ? JSON.stringify(edits) : readSaved();
     if (saved) {
@@ -183,6 +196,7 @@ function build(edits) {
     renderDatalists();
     refresh();
     relink();
+    return true;
 }
 
 function showEmpty(text) {
@@ -1504,8 +1518,12 @@ function wire() {
             filters.changed = target.checked;
         } else if (target.dataset.action === "level") {
             const edits = JSON.parse(session.edits_json());
+            const was = level;
             level = Number(target.value);
-            build(edits);
+            if (!build(edits)) {
+                level = was;
+                render();
+            }
             return;
         } else {
             return;

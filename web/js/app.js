@@ -499,6 +499,12 @@ async function loadTable(file, source, pathIndex = -1) {
     incoming = { mode: null, table: null, source: null };
     updateSourceControls();
     if (currentMode() === "review") {
+        const before = {
+            source: lastSource,
+            label: lastSourceLabel,
+            speciesOff: spEl.speciesTab.disabled,
+            factsHidden: sourceFacts.classList.contains("hidden"),
+        };
         // Whether the table has species is known once the charts are built;
         // until then let the tab try (it falls back to Time if not).
         spEl.speciesTab.disabled = false;
@@ -506,7 +512,17 @@ async function loadTable(file, source, pathIndex = -1) {
         lastSource = source;
         lastSourceLabel = file.name;
         updateSourceControls();
-        await enterReview();
+        try {
+            await openReview();
+        } catch (error) {
+            // As in the analysis views: the table open before stays open.
+            lastSource = before.source;
+            lastSourceLabel = before.label;
+            spEl.speciesTab.disabled = before.speciesOff;
+            sourceFacts.classList.toggle("hidden", before.factsHidden);
+            await reopen(previous);
+            throw Object.assign(error instanceof Error ? error : new Error(String(error)), { table: file.name });
+        }
         return;
     }
     try {
@@ -735,11 +751,15 @@ async function enterAnalysis(id) {
     return id === "time" ? enterTime() : enterSpecies();
 }
 
-async function enterReview() {
+async function openReview() {
     setHash(linkHash("review"));
+    reviewModule ??= await import("./review.js");
+    await reviewModule.open(currentTable);
+}
+
+async function enterReview() {
     try {
-        reviewModule ??= await import("./review.js");
-        await reviewModule.open(currentTable);
+        await openReview();
     } catch (error) {
         showError(error && error.message ? error.message : String(error));
     }
