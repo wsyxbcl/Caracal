@@ -39,6 +39,8 @@ const el = {
     mediaLink: document.getElementById("review-media-link"),
     mediaRecall: document.getElementById("review-media-recall"),
     mediaStatus: document.getElementById("review-media-status"),
+    mediaRow: document.querySelector("#review-body .rv-media"),
+    bar: document.querySelector("#review-body .rv-bar"),
     copyOpen: document.getElementById("review-copy-open"),
     copyPanel: document.getElementById("review-copy-panel"),
     folderInput: document.getElementById("review-folder-input"),
@@ -820,6 +822,13 @@ const folderLabel = () => t("review", ["folder", "upload"].includes(media.source
 
 function renderMediaStatus() {
     const r = mediaReport;
+    // Until the files are found, linking them is the next step: the row sits
+    // where the files are, as a prompt. Once linked it is a status line above
+    // the list.
+    const prompt = !media.linked() || r?.kind === "not_found" || r?.kind === "bridge_lost";
+    if (prompt && el.mediaRow.nextElementSibling !== el.batch) el.batch.before(el.mediaRow);
+    if (!prompt && el.mediaRow.nextElementSibling !== el.bar) el.bar.before(el.mediaRow);
+    el.mediaRow.classList.toggle("is-prompt", prompt);
     el.mediaStatus.classList.toggle("is-problem", !!r && (r.kind === "not_found" || r.kind === "bridge_lost" || (r.kind === "linked" && r.found !== null && r.found < r.total)));
     if (!r) {
         el.mediaStatus.textContent = t("review", "media_none");

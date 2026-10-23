@@ -1873,6 +1873,17 @@ tr:hover .link-button.species-exclude,
     padding-bottom: 14px;
     border-bottom: 1px solid var(--line);
 }
+/* No media yet: the row is a prompt at the top of the files. */
+.rv-media.is-prompt {
+    margin: 0 0 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+}
+.rv-media.is-prompt .rv-media-status {
+    flex: 1 1 18rem;
+}
 .rv-media-status {
     margin: 0;
     color: var(--muted);
