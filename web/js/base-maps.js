@@ -1,6 +1,8 @@
 // Base maps for the RAI map. 天地图 (Tianditu) is the official map, with the
-// approved boundaries, and reaches readers in mainland China; 高德 (AMap)
-// does too; OpenStreetMap is for everyone else. Tianditu and OSM tiles are in
+// approved boundaries, and reaches readers in mainland China: as a road map,
+// as satellite imagery (which also covers the far west, where AMap's has
+// none) and as shaded terrain. 高德 (AMap) reaches them too. OpenStreetMap is
+// for everyone else; from mainland China it times out. Tianditu and OSM tiles are in
 // WGS-84, as the table's coordinates are. AMap's are in GCJ-02, the shifted
 // system Chinese maps use, so what is drawn on it is shifted to match.
 
@@ -8,26 +10,28 @@
 // console limits it to this site's domains.
 const TIANDITU_KEY = "0b5f96aca98470c4163961af4a214252";
 
-const tianditu = (layer) =>
+const tiandituUrl = (layer) =>
     `https://t{s}.tianditu.gov.cn/${layer}_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}` +
     `&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${TIANDITU_KEY}`;
 
+// A Tianditu map and its Chinese labels, as two layers. `maxNativeZoom`:
+// the last zoom with tiles of its own; beyond it Leaflet enlarges them.
+const tianditu = (map, labels, maxNativeZoom = 18) =>
+    L.layerGroup([
+        L.tileLayer(tiandituUrl(map), {
+            subdomains: "01234567",
+            maxZoom: 18,
+            maxNativeZoom,
+            attribution: '© <a href="https://www.tianditu.gov.cn/">天地图</a>',
+        }),
+        L.tileLayer(tiandituUrl(labels), { subdomains: "01234567", maxZoom: 18 }),
+    ]);
+
 export const BASE_MAPS = [
-    {
-        id: "tianditu",
-        name: "天地图 Tianditu",
-        gcj02: false,
-        // The map, then its labels (Chinese), as two layers.
-        layer: () =>
-            L.layerGroup([
-                L.tileLayer(tianditu("vec"), {
-                    subdomains: "01234567",
-                    maxZoom: 18,
-                    attribution: '© <a href="https://www.tianditu.gov.cn/">天地图</a>',
-                }),
-                L.tileLayer(tianditu("cva"), { subdomains: "01234567", maxZoom: 18 }),
-            ]),
-    },
+    { id: "tianditu", name: "天地图 Tianditu", gcj02: false, layer: () => tianditu("vec", "cva") },
+    { id: "tianditu-img", name: "天地图影像 Tianditu imagery", gcj02: false, layer: () => tianditu("img", "cia") },
+    // Its shading has detail to zoom 13; 14 is 13 enlarged, 15 on is blank.
+    { id: "tianditu-ter", name: "天地图地形 Tianditu terrain", gcj02: false, layer: () => tianditu("ter", "cta", 13) },
     {
         id: "amap",
         name: "高德 AMap",

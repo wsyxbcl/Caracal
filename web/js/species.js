@@ -920,11 +920,14 @@ function renderSpeciesMap() {
         });
         // A base map that sends nothing (unreachable, or its key refuses this
         // address) gives way to the next one that has not failed, saying so.
-        // Not remembered: the choice stands for the next visit.
+        // Not remembered: the choice stands for the next visit. The maps of
+        // one service (天地图's road, imagery, terrain) share its server and
+        // key, so one refused rules out all of them.
         const refused = new Set();
+        const service = (id) => id.split("-")[0];
         for (const b of BASE_MAPS)
             whenRefused(layers[b.name], () => {
-                refused.add(b.id);
+                for (const n of BASE_MAPS) if (service(n.id) === service(b.id)) refused.add(n.id);
                 if (baseMap !== b.id) return;
                 const next = BASE_MAPS.find((n) => !refused.has(n.id));
                 if (!next) return;
