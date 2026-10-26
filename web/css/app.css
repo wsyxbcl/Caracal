@@ -1488,6 +1488,22 @@ tr:hover .link-button.species-exclude,
     font-style: italic;
     color: var(--muted);
 }
+/* The base-map switch: Leaflet's stylesheet points at a layers.png we do
+   not ship, so the same stacked-layers icon is drawn here. */
+#species-map .leaflet-control-layers-toggle {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23333' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16 9.5 5 9.5-5'/%3E%3C/svg%3E");
+    background-size: 22px 22px;
+}
+
+/* The page's form labels are small caps; the map's choices are names. */
+#species-map .leaflet-control-layers label {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 0.85rem;
+    font-weight: 400;
+    color: var(--ink);
+}
+
 #species-map {
     height: 480px;
     border: 1px solid var(--line);

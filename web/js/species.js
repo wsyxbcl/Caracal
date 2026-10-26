@@ -3,7 +3,8 @@
 
 import { mountSvg } from "./chart-frame.js";
 import { showError } from "./errors.js";
-import { t } from "./i18n.js";
+import { currentLang, t } from "./i18n.js";
+import { BASE_MAPS, onBaseMap, preferredBaseMap, rememberBaseMap, whenRefused } from "./base-maps.js";
 import { setMode, showMode } from "./modes.js";
 import { state } from "./state.js";
 import {
@@ -859,7 +860,10 @@ document.getElementById("activity-compared").addEventListener("click", (event) =
 // ---- RAI map (Leaflet) ---------------------------------------------
 let speciesMap = null,
     speciesMapLayer = null,
-    raiLegendCtl = null;
+    raiLegendCtl = null,
+    baseMap = null, // id of the base map shown (see base-maps.js)
+    baseNote = "", // why the base map shown is not the one chosen
+    raiCells = []; // the cells drawn last, in WGS-84
 
 function renderSpeciesMap() {
     const sec = document.getElementById("species-map-section");
@@ -876,11 +880,10 @@ function renderSpeciesMap() {
     }
     sec.classList.remove("hidden");
     const mapEl = document.getElementById("species-map");
-    const note = document.getElementById("species-map-note");
     if (!speciesState.hasEvents) {
         document.getElementById("species-map-title").textContent = t("species", "map_title");
         mapEl.hidden = true;
-        note.textContent = t("species", "map_no_events");
+        setMapNote(t("species", "map_no_events"));
         return;
     }
     document.getElementById("species-map-title").textContent =
@@ -888,8 +891,9 @@ function renderSpeciesMap() {
         (available && selectedSpecies ? ` — ${selectedSpecies}` : "");
     // Until a species is picked the map has nothing to show: a line says so.
     mapEl.hidden = !available || !selectedSpecies;
-    note.textContent = !available ? t("species", "map_no_coords") : !selectedSpecies ? t("species", "select_prompt") : "";
+    setMapNote(!available ? t("species", "map_no_coords") : !selectedSpecies ? t("species", "select_prompt") : "");
     if (!available || !selectedSpecies) {
+        raiCells = [];
         speciesMapLayer?.remove();
         raiLegendCtl?.remove();
         return;
@@ -898,14 +902,41 @@ function renderSpeciesMap() {
         speciesMap = L.map("species-map", {
             scrollWheelZoom: true,
         });
-        // OpenStreetMap's own tiles: no key (CARTO's now want one and
-        // answer every tile with "API KEY REQUIRED"); light use with the
-        // attribution is within its tile policy.
-        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-            attribution:
-                '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-            maxZoom: 19,
-        }).addTo(speciesMap);
+        // A choice of base maps; the cells move with one in other coordinates.
+        const layers = Object.fromEntries(BASE_MAPS.map((b) => [b.name, b.layer()]));
+        baseMap = preferredBaseMap(currentLang);
+        layers[BASE_MAPS.find((b) => b.id === baseMap).name].addTo(speciesMap);
+        L.control.layers(layers, null, { position: "topright" }).addTo(speciesMap);
+        // Leaflet says "baselayerchange" for any base map added, so the
+        // fallback below marks its own change, which is not the reader's.
+        let fallingBack = false;
+        speciesMap.on("baselayerchange", (event) => {
+            if (fallingBack) return;
+            baseMap = BASE_MAPS.find((b) => b.name === event.name).id;
+            rememberBaseMap(baseMap);
+            baseNote = "";
+            drawRaiCells(false);
+            showMapNote();
+        });
+        // A base map that sends nothing (unreachable, or its key refuses this
+        // address) gives way to the next one that has not failed, saying so.
+        // Not remembered: the choice stands for the next visit.
+        const refused = new Set();
+        for (const b of BASE_MAPS)
+            whenRefused(layers[b.name], () => {
+                refused.add(b.id);
+                if (baseMap !== b.id) return;
+                const next = BASE_MAPS.find((n) => !refused.has(n.id));
+                if (!next) return;
+                fallingBack = true;
+                speciesMap.removeLayer(layers[b.name]);
+                layers[next.name].addTo(speciesMap);
+                fallingBack = false;
+                baseMap = next.id;
+                baseNote = t("species", "map_fallback", { from: b.name, to: next.name });
+                drawRaiCells(false);
+                showMapNote();
+            });
         speciesMap.setView([35, 101], 5);
     }
     // The map may have just been shown: measure it before fitting cells.
@@ -935,22 +966,37 @@ function renderSpeciesMap() {
     // be counted: its events have no cell or no effort to divide by.
     const usable = points.filter((p) => p.lat != null && p.lon != null && p.camera_days > 0);
     if (usable.length < points.length)
-        note.textContent = t("species", "map_left_out", {
+        setMapNote(t("species", "map_left_out", {
             n: points.length - usable.length,
             total: points.length,
-        });
-    const cells = gridRai(usable, 5);
+        }));
+    raiCells = gridRai(usable, 5);
+    drawRaiCells(true);
+}
 
+// The map's note: what it says about the table, then why its base map is
+// not the one chosen, when it is not.
+let mapNoteText = "";
+function setMapNote(text) {
+    mapNoteText = text;
+    showMapNote();
+}
+function showMapNote() {
+    document.getElementById("species-map-note").textContent = [mapNoteText, baseNote].filter(Boolean).join(" ");
+}
+
+// The cells on the base map shown (shifted to GCJ-02 on AMap); `fit` frames
+// them, as for a new species, but not when only the base map changed.
+function drawRaiCells(fit) {
+    const cells = raiCells;
     if (speciesMapLayer) speciesMapLayer.remove();
     speciesMapLayer = L.layerGroup().addTo(speciesMap);
     const maxRai = Math.max(1e-6, ...cells.map((c) => c.rai));
     const bounds = [];
     for (const c of cells) {
+        const corners = [onBaseMap(baseMap, c.lat0, c.lon0), onBaseMap(baseMap, c.lat1, c.lon1)];
         L.rectangle(
-            [
-                [c.lat0, c.lon0],
-                [c.lat1, c.lon1],
-            ],
+            corners,
             {
                 color: "#5a5a5a",
                 weight: 0.5,
@@ -963,9 +1009,9 @@ function renderSpeciesMap() {
                 { sticky: true },
             )
             .addTo(speciesMapLayer);
-        bounds.push([c.lat0, c.lon0], [c.lat1, c.lon1]);
+        bounds.push(...corners);
     }
-    if (bounds.length)
+    if (fit && bounds.length)
         speciesMap.fitBounds(bounds, {
             padding: [24, 24],
             maxZoom: 12,

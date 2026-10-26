@@ -14,6 +14,7 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/index.html", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
     ("/css/app.css", "text/css; charset=utf-8", include_bytes!("../web/css/app.css")),
     ("/js/app.js", JS, include_bytes!("../web/js/app.js")),
+    ("/js/base-maps.js", JS, include_bytes!("../web/js/base-maps.js")),
     ("/js/chart-frame.js", JS, include_bytes!("../web/js/chart-frame.js")),
     ("/js/errors.js", JS, include_bytes!("../web/js/errors.js")),
     ("/js/i18n.js", JS, include_bytes!("../web/js/i18n.js")),
