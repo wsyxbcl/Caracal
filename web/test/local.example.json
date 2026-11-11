@@ -1,0 +1,11 @@
+{
+  "table": "/path/to/tags_table_with_media.csv",
+  "media": "/path/to/the/folder/that/table/names",
+  "asTags": "/path/to/a_large_tags_table.csv",
+  "asEvents": "/path/to/its_events_species_30m_LR_complete.csv",
+  "taglist": "/path/to/maze_taglist_20261022.csv",
+  "taglistOld": "/path/to/maze_taglist_20260702.csv",
+  "trapInfo": "/path/to/AS_202411-202503_trap_info.xlsx",
+  "trapInfo2": "/path/to/a_second_trap_info.xlsx",
+  "waxbillSrc": "/path/to/serval-gpui"
+}

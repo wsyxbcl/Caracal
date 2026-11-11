@@ -1,0 +1,12 @@
+# Paths on this machine, and what is made from them.
+/local.json
+/node_modules/
+/out/
+/e2e/as-tags.csv
+/e2e/events.csv
+/e2e/bridge-table.csv
+/e2e/dl-*/
+/unit/big-extra-sheet.xlsx
+/bridge-harness/target/
+/bridge-harness/Cargo.lock
+/bridge-harness/src/bridge.rs

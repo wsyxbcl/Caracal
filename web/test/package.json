@@ -1,0 +1,8 @@
+{
+  "name": "caracal-web-tests",
+  "private": true,
+  "description": "Headless checks of the Caracal page. `node run.mjs`; see README.md.",
+  "devDependencies": {
+    "ws": "8.18.0"
+  }
+}
