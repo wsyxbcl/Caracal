@@ -1,0 +1,30 @@
+// Species view on a table without taxonomy: clicking collection/deployment chips.
+//   node species-chip-e2e.mjs <baseUrl> <table.csv>
+import WebSocket from "ws";
+const [base, csv] = process.argv.slice(2);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tab = await (await fetch("http://127.0.0.1:9223/json/new?about:blank", { method: "PUT" })).json();
+const ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise((r) => ws.on("open", r));
+let id = 0; const pending = new Map(); const errors = [];
+ws.on("message", (m) => { const d = JSON.parse(m); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description?.split("\n")[0]); });
+const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
+await send("Runtime.enable"); await send("Page.enable"); await send("DOM.enable"); await send("Network.enable"); await send("Network.setCacheDisabled", { cacheDisabled: true });
+let fails = 0; const check = (n, ok, d = "") => { if (!ok) fails++; console.log(`${ok ? "ok  " : "FAIL"}  ${n}${d ? "  — " + d : ""}`); };
+await send("Page.navigate", { url: base + "/?s=1" }); await sleep(1500);
+const doc = await send("DOM.getDocument");
+const node = await send("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector: "#csv-upload" });
+await send("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files: [csv] });
+await sleep(3000);
+await ev(`document.querySelector("#mode-species").click()`); await sleep(3000);
+console.log(await ev(`JSON.stringify({ hash: location.hash, mode: [...document.querySelectorAll("#mode-switch [aria-selected=true], #mode-switch .is-active")].map((b) => b.id), speciesSection: document.querySelector("#species-filters")?.parentElement?.className, hidden: document.querySelector("#species-filters")?.offsetParent === null, body: document.body.innerText.slice(0, 300) })`)); console.log(errors);
+const chips = await ev(`[...document.querySelectorAll("#species-collections button, #species-deployments button")].map((b) => b.textContent.trim()).slice(0, 6)`);
+check("chips shown", chips?.length > 0, JSON.stringify(chips));
+const before = await ev(`document.querySelector("#species")?.innerText.length ?? document.body.innerText.length`);
+await ev(`document.querySelector("#species-collections button, #species-deployments button")?.click()`); await sleep(800);
+check("clicking a chip throws nothing", !errors.length, errors.join(" | "));
+await ev(`document.querySelectorAll("#species-deployments button")[1]?.click()`); await sleep(500);
+check("a deployment chip too", !errors.length, errors.join(" | "));
+if (process.argv[4] === "taxon") check("taxon dropdowns filled", (await ev(`document.querySelectorAll("#species-taxon .ms-opt").length`)) > 0);
+check("chip is on", await ev(`!!document.querySelector("#species-collections button.is-on, #species-deployments button.is-on")`));
+await send("Page.close").catch(() => {}); process.exit(fails ? 1 : 0);

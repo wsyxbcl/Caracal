@@ -1,0 +1,33 @@
+// The deployment level selector stays when a level leaves one deployment.
+//   node level-e2e.mjs <baseUrl> <table.csv>
+import WebSocket from "ws";
+const [base, csv] = process.argv.slice(2);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tab = await (await fetch("http://127.0.0.1:9223/json/new?about:blank", { method: "PUT" })).json();
+const ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise((r) => ws.on("open", r));
+let id = 0; const pending = new Map(); const errors = [];
+ws.on("message", (m) => { const d = JSON.parse(m); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description); });
+const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (expr) => (await send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
+await send("Runtime.enable"); await send("Page.enable"); await send("DOM.enable"); await send("Network.enable"); await send("Network.setCacheDisabled", { cacheDisabled: true });
+let fails = 0; const check = (n, ok, d = "") => { if (!ok) fails++; console.log(`${ok ? "ok  " : "FAIL"}  ${n}${d ? "  — " + d : ""}`); };
+await send("Page.navigate", { url: base + "/?l=1#review" }); await sleep(1000);
+await ev(`localStorage.clear(); localStorage.setItem("serval_charton.lang", "en")`);
+await send("Page.navigate", { url: base + "/?l=2#review" }); await sleep(1200);
+const doc = await send("DOM.getDocument");
+const node = await send("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector: "#csv-upload" });
+await send("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files: [csv] });
+while (!(await ev(`!!document.querySelector("#review-summary")?.textContent`))) await sleep(100);
+const state = () => ev(`(() => { const s = document.querySelector('#review-filters select[data-action="level"]'); return s ? { level: s.value, options: [...s.options].map((o) => o.value), deployments: document.querySelectorAll('#review-filters input[data-facet="deployments"]').length } : null; })()`);
+const before = await state();
+check("selector shown", !!before, JSON.stringify(before));
+const set = (v) => ev(`(() => { const s = document.querySelector('#review-filters select[data-action="level"]'); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+await set("1"); await sleep(500);
+const one = await state();
+check("level 1 (a common parent): selector still there", !!one, JSON.stringify(one));
+check("  with one deployment", one?.deployments === 1);
+await set(before.level); await sleep(500);
+const back = await state();
+check("changed back", back?.level === before.level && back.deployments === before.deployments, JSON.stringify(back));
+check("no exceptions", !errors.length, errors.join(" | "));
+await send("Page.close").catch(() => {}); process.exit(fails ? 1 : 0);

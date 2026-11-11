@@ -1,0 +1,4 @@
+path,datetime,deployment,species,latitude,longitude,camera_days,event_id
+/x/D1/a1.jpg,2024-01-01 10:00:00,D1,Fox,30,90,,1
+/x/D1/a2.jpg,2024-01-02 11:00:00,D1,Hare,30,90,,2
+/x/D2/a3.jpg,2024-01-03 12:00:00,D2,Fox,31,91,,3

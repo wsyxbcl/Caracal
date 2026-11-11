@@ -1,0 +1,52 @@
+// Saving charts: SVG and PNG from each chart card, named after the table and
+// the chart, standalone (size, background) and in the theme on screen.
+//   node save-e2e.mjs <caracal url> <bridge base> <download dir>
+import WebSocket from "ws";
+import { writeFileSync } from "node:fs";
+const [page, base, shotFile] = process.argv.slice(2);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tab = await (await fetch("http://127.0.0.1:9223/json/new?about:blank", { method: "PUT" })).json();
+const ws = new WebSocket(tab.webSocketDebuggerUrl); await new Promise((r) => ws.on("open", r));
+let id = 0; const pending = new Map(); const errs = [];
+const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+ws.on("message", (m) => { const d = JSON.parse(m); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } if (d.method === "Runtime.exceptionThrown") errs.push(d.params.exceptionDetails.exception?.description?.split("\n")[0]); });
+const ev = async (e) => { const r = await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description); return r.result?.result?.value; };
+await send("Runtime.enable"); await send("Page.enable"); await send("Network.enable"); await send("Network.setCacheDisabled", { cacheDisabled: true });
+await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+let failed = 0;
+const check = (name, ok, info = "") => { if (!ok) failed++; console.log(`${ok ? "ok  " : "FAIL"}  ${name}${info ? "  — " + info : ""}`); };
+const TABLE = new URL("bridge-table.csv", import.meta.url).pathname;
+import { readdirSync, readFileSync, rmSync, mkdirSync, statSync } from "node:fs";
+const dir = shotFile; rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
+await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir, eventsEnabled: true });
+await send("Page.navigate", { url: `${page}?t=${Date.now()}` }); await sleep(600);
+await ev(`localStorage.clear(); localStorage.setItem("serval_charton.lang", "en")`);
+await send("Page.navigate", { url: `${page}?t=${Date.now()}#time&table=${encodeURIComponent(TABLE)}&source=${encodeURIComponent(base)}` }); await sleep(5000);
+const save = async (frame, role) => { await ev(`document.querySelector("${frame} [data-role='${role}']").click()`); await sleep(1500); };
+check("four charts have save buttons on the Time page", (await ev(`document.querySelectorAll("#section-overview [data-role=save-svg], #section-detail [data-role=save-svg], #section-hours [data-role=save-svg]").length`)) === 3);
+await save("#overview-frame", "save-svg");
+await save("#overview-frame", "save-png");
+await save("#detail-frame", "save-svg");
+await save("#hour-frame", "save-png");
+const files = () => readdirSync(dir).filter((f) => !f.endsWith(".crdownload")).sort();
+check("named after the table and the chart", JSON.stringify(files()) === JSON.stringify(["bridge-table_detail_DQ6061.svg", "bridge-table_hour_of_day.png", "bridge-table_overview_month.png", "bridge-table_overview_month.svg"]), JSON.stringify(files()));
+const svg = readFileSync(`${dir}/bridge-table_overview_month.svg`, "utf8");
+check("SVG is standalone: namespace, size, background first", /^<svg[^>]*xmlns="http:\/\/www.w3.org\/2000\/svg"/.test(svg) && /<svg[^>]* width="1320"[^>]* height="760"/.test(svg) && /^<svg[^>]*><rect x="0" y="0" width="1320" height="760" fill="#[0-9a-fA-F]{3,6}"/.test(svg), svg.slice(0, 260));
+check("SVG has no page highlight left in it", !svg.includes("row-highlight") && !svg.includes("style=\"width: 100%"));
+const png = readFileSync(`${dir}/bridge-table_overview_month.png`);
+check("PNG at twice the chart's size", png.readUInt32BE(16) === 2640 && png.readUInt32BE(20) === 1520, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`);
+// Dark theme: the background follows the page.
+await ev(`document.querySelector("#theme-toggle").click()`); await sleep(2500);
+rmSync(`${dir}/bridge-table_overview_month.svg`);
+await save("#overview-frame", "save-svg");
+const dark = readFileSync(`${dir}/bridge-table_overview_month.svg`, "utf8");
+const fill = (text) => text.match(/^<svg[^>]*><rect [^>]*fill="([^"]+)"/)?.[1];
+check("dark theme: dark background", fill(dark) !== fill(svg) && parseInt(fill(dark).slice(1, 3), 16) < 0x40, `${fill(svg)} → ${fill(dark)}`);
+await ev(`document.querySelector("#theme-toggle").click()`); await sleep(1500);
+await ev(`document.querySelector("#mode-species").click()`); await sleep(2500);
+await save("#species-frame", "save-svg");
+await ev(`document.querySelector("#species-table-wrap tbody tr")?.click()`); await sleep(1500);
+check("species chart", files().includes("bridge-table_species_detections.svg"), JSON.stringify(files()));
+check("no exceptions", errs.length === 0, errs.join(" | "));
+console.log(failed ? `${failed} FAILED` : "all passed");
+await send("Page.close").catch(() => {}); ws.close(); process.exit(failed ? 1 : 0);
