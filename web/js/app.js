@@ -573,6 +573,7 @@ async function loadTable(file, source, pathIndex = -1, { reload = false } = {}) 
         updateSourceControls();
         try {
             await openReview();
+            if (currentTable?.key === key) keepAddedInfoFor(key);
         } catch (error) {
             // As in the analysis views: the table open before stays open.
             lastSource = before.source;

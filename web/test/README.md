@@ -1,7 +1,7 @@
 # Checks of the Caracal page
 
 ```bash
-cd web/test && npm install        # once: the `ws` package, to talk to the browser
+npm --prefix web/test ci          # from the repository root
 node web/test/run.mjs             # everything
 node web/test/run.mjs opener map  # some of it
 node web/test/run.mjs --list      # what there is, and what each suite needs

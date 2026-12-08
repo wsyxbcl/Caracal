@@ -23,6 +23,7 @@ const NOTHING_ADDED = { deployments: new Map(), species: new Map(), excluded: ne
 // table starts with nothing added, so one survey's deployment D1 never
 // takes another's coordinates.
 let owner;
+const pendingImports = new Map();
 
 const DEPLOYMENT_COLUMNS = ["latitude", "longitude", "camera_days"];
 export const PROTECTION_COLUMNS = ["protectLevelNationalKey", "protectLevelIUCN", "protectLevelRCB"];
@@ -119,6 +120,7 @@ export function applyAddedInfo(explorer, key = owner) {
 export function keepAddedInfoFor(key) {
     if (key === owner) return;
     owner = key;
+    pendingImports.clear();
     for (const part of Object.values(added)) part.clear();
     lastResult = null;
 }
@@ -221,14 +223,18 @@ function chooseFile(kind) {
 
 /// Import a sheet into the added info. Exported for tests and drops.
 export async function importFile(kind, file) {
+    const request = Symbol();
+    pendingImports.set(kind, request);
     let rows;
     try {
         rows = await readSheet(file);
     } catch (error) {
+        if (pendingImports.get(kind) !== request) return;
         lastResult = { error: true, key: error.code === "not_utf8" ? "err_not_utf8" : "err_unreadable", params: { file: file.name } };
         renderStatus();
         return;
     }
+    if (pendingImports.get(kind) !== request) return;
     const names =
         kind === "deployments" ? own.deployments.map((d) => d.deployment) : own.species.map((s) => s.species);
     const result = kind === "deployments" ? matchDeployments(rows, names) : matchTaxonomy(rows, names);
@@ -279,6 +285,7 @@ function shortList(names) {
 }
 
 function clear(kind) {
+    pendingImports.delete(kind);
     added[kind].clear();
     if (kind === "species") {
         added.excluded.clear();
