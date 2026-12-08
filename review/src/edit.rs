@@ -63,9 +63,7 @@ impl Edit {
                 if !labels.species().contains(&species.as_str()) {
                     if labels.species().is_empty() {
                         // Individuals of a file without species attach to the new one.
-                        for pair in pairs.iter_mut() {
-                            pair.species = species.clone();
-                        }
+                        update_pairs(pairs, &mut next.sources, |pair| pair.species = species.clone());
                     }
                     if !pairs.iter().any(|pair| pair.species == species) {
                         pairs.push(Pair { species, individual: String::new() });
@@ -80,18 +78,18 @@ impl Edit {
                     }
                     let kept: Vec<&str> = labels.individuals();
                     pairs.retain(|pair| &pair.species != species);
-                    if !kept.is_empty() && next.individuals().is_empty() {
+                    if !kept.is_empty() && pairs.iter().all(|p| p.individual.is_empty()) {
                         bail!("last-individual: this would remove the file's last individual, which xmp write cannot do");
                     }
                 }
             }
             Edit::RenameSpecies { from, to, .. } => {
                 let to = value(to)?;
-                for pair in pairs.iter_mut() {
+                update_pairs(pairs, &mut next.sources, |pair| {
                     if &pair.species == from {
                         pair.species = to.clone();
                     }
-                }
+                });
                 dedupe(pairs);
             }
             Edit::AddIndividual { individual, species, .. } => {
@@ -103,9 +101,15 @@ impl Edit {
                     None => bail!("which-species: the file has several species; say which one this individual is"),
                 };
                 if !pairs.iter().any(|pair| pair.species == species && pair.individual == individual) {
-                    match pairs.iter_mut().find(|pair| pair.species == species && pair.individual.is_empty()) {
-                        Some(pair) => pair.individual = individual,
-                        None => pairs.push(Pair { species, individual }),
+                    let empty = |pair: &Pair| pair.species == species && pair.individual.is_empty();
+                    if pairs.iter().any(empty) {
+                        update_pairs(pairs, &mut next.sources, |pair| {
+                            if empty(pair) {
+                                pair.individual = individual.clone();
+                            }
+                        });
+                    } else {
+                        pairs.push(Pair { species, individual });
                     }
                 }
             }
@@ -126,7 +130,19 @@ impl Edit {
                 }
             }
         }
+        if let Some(sources) = &mut next.sources {
+            sources.retain(|(_, current)| pairs.contains(current));
+        }
         Ok(next)
+    }
+}
+
+/// Track each original observation when a pair changes in place. Several source
+/// pairs can converge on the same current pair and share subsequent edits.
+fn update_pairs(pairs: &mut [Pair], sources: &mut Option<Vec<(Pair, Pair)>>, change: impl Fn(&mut Pair)) {
+    let sources = sources.get_or_insert_with(|| pairs.iter().map(|pair| (pair.clone(), pair.clone())).collect());
+    for pair in pairs.iter_mut().chain(sources.iter_mut().map(|(_, current)| current)) {
+        change(pair);
     }
 }
 
@@ -139,13 +155,6 @@ fn dedupe(pairs: &mut Vec<Pair>) {
         }
         new
     });
-    // A species with an individual needs no individual-less row.
-    let with_individual: Vec<String> = pairs
-        .iter()
-        .filter(|pair| !pair.individual.is_empty())
-        .map(|pair| pair.species.clone())
-        .collect();
-    pairs.retain(|pair| !pair.individual.is_empty() || !with_individual.contains(&pair.species));
 }
 
 /// Which rows an export holds.
@@ -253,6 +262,10 @@ impl Records {
         let need_rating = columns.rating.is_none()
             && changed.iter().any(|&i| self.all[i].current.rating != self.all[i].original.rating);
         let mut added: Vec<&str> = Vec::new();
+        let need_species = columns.species.is_none() && !changed.is_empty();
+        if need_species {
+            added.push("species");
+        }
         if need_individual {
             added.push("individual");
         }
@@ -260,11 +273,20 @@ impl Records {
             added.push("rating");
         }
         let width = table.header.len();
-        let individual_at = columns.individual.or(need_individual.then_some(width));
-        let rating_at = columns.rating.or(need_rating.then_some(width + need_individual as usize));
+        let species_at = columns.species.unwrap_or(width);
+        let individual_at = columns.individual.or(need_individual.then_some(width + need_species as usize));
+        let rating_at = columns.rating.or(need_rating.then_some(width + need_species as usize + need_individual as usize));
 
         let mut lines = Vec::new();
         for (row, &r) in self.row_record.iter().enumerate() {
+            let Some(r) = r else {
+                if wanted.is_none() {
+                    let mut line = table.rows[row].raw.clone();
+                    line.push_str(&",".repeat(added.len()));
+                    lines.push(line);
+                }
+                continue;
+            };
             if !included(r) {
                 continue;
             }
@@ -301,28 +323,38 @@ impl Records {
                 };
             }
             for pair in &record.current.pairs {
-                let mut cells = template.clone();
-                cells[columns.species] = pair.species.clone();
-                if let Some(column) = individual_at {
-                    cells[column] = pair.individual.clone();
-                }
-                // Count, sex and body part belong to one observation: each
-                // original row with this pair keeps its own (a male and a
-                // female of one species are two rows); a new pair has none.
-                let sources: Vec<usize> = record
-                    .rows
-                    .iter()
-                    .copied()
-                    .filter(|&r| {
-                        table.cell(r, Some(columns.species)) == pair.species
-                            && table.cell(r, columns.individual) == pair.individual
-                    })
-                    .collect();
+                let sources: Vec<_> = record.rows.iter().copied().filter(|&r| {
+                    let species = table.cell(r, columns.species);
+                    let individual = table.cell(r, columns.individual);
+                    match &record.current.sources {
+                        Some(mapping) => mapping.iter().any(|(original, current)| {
+                            current == pair && original.species == species && original.individual == individual
+                        }),
+                        None => pair.species == species && pair.individual == individual,
+                    }
+                }).collect();
                 let sources: Vec<Option<usize>> =
                     if sources.is_empty() { vec![None] } else { sources.into_iter().map(Some).collect() };
                 for source in sources {
-                    for &column in &columns.observation {
-                        cells[column] = source.map(|r| table.cell(r, Some(column)).to_string()).unwrap_or_default();
+                    let mut cells = match source {
+                        Some(row) => table.rows[row].cells.clone(),
+                        None => {
+                            let mut row = template.clone();
+                            for &column in &columns.observation {
+                                row[column].clear();
+                            }
+                            row
+                        }
+                    };
+                    cells.resize(template.len(), String::new());
+                    if let Some(column) = rating_at
+                        && record.current.rating != record.original.rating
+                    {
+                        cells[column] = template[column].clone();
+                    }
+                    cells[species_at] = pair.species.clone();
+                    if let Some(column) = individual_at {
+                        cells[column] = pair.individual.clone();
                     }
                     lines.push(cells.iter().map(|cell| quote(cell)).collect::<Vec<_>>().join(","));
                 }
@@ -416,12 +448,33 @@ mod tests {
         assert_eq!(
             rows(&out),
             [
-                // A renamed pair has no original row, so count and sex are empty.
-                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Leopard,SL01,,,5,2024-05-15 10:46:46",
+                // Renaming the tag preserves the source observation.
+                "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Leopard,SL01,1,Male,5,2024-05-15 10:46:46",
                 "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Blue sheep,,12,,5,2024-05-15 10:46:46",
                 "/d/DQ01/a.jpg.xmp,a.jpg.xmp,Red fox,,,,5,2024-05-15 10:46:46",
             ]
         );
+    }
+
+    #[test]
+    fn rename_merges_labels_and_preserves_each_observation() {
+        let text = "path,species,individual,count,sex,bodypart,note\n/a.jpg,Fox,F,1,Male,head,a\n/a.jpg,Hare,F,3,Female,tail,b\n/a.jpg,Hare,,2,,foot,c\n/a.jpg,Cat,C,4,,back,d\n";
+        let (mut r, mut h) = load(text);
+        r.apply(&mut h, Edit::RenameSpecies { files: vec![file(&r, "a.jpg")], from: "Fox".into(), to: "Hare".into() }).unwrap();
+        assert_eq!(r.all[0].current.species(), ["Hare", "Cat"]);
+        assert_eq!(rows(&r.export(&Scope::Changed)), rows(&text.replace("Fox", "Hare")));
+        assert!(r.undo(&mut h));
+        assert_eq!(r.changed_count(), 0);
+    }
+
+    #[test]
+    fn assigning_an_individual_after_rename_keeps_observation_rows() {
+        let text = "path,species,individual,count,sex,custom,deployment,datetime\n/a.jpg,Other,O,,Male,other,D1,2024-01-01 12:00:00\n/a.jpg,Fox,,3,Female,first,D2,\n/a.jpg,Fox,,1,Male,second,D3,2024-01-02 14:55:01\n";
+        let (mut r, mut h) = load(text);
+        let a = file(&r, "a.jpg");
+        r.apply(&mut h, Edit::RenameSpecies { files: vec![a.clone()], from: "Fox".into(), to: "Hare".into() }).unwrap();
+        r.apply(&mut h, Edit::AddIndividual { files: vec![a], individual: "H1".into(), species: Some("Hare".into()) }).unwrap();
+        assert_eq!(rows(&r.export(&Scope::Changed)), rows(&text.replace("Fox,,", "Hare,H1,")));
     }
 
     #[test]

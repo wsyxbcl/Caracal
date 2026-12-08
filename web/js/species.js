@@ -157,11 +157,16 @@ export const inSpeciesMode = () =>
         .classList.contains("hidden");
 // True unless we're in a big lazy dataset with no scope picked yet
 // (in which case there are no time charts to render — just a prompt).
-export const timeChartsRenderable = () => !state.timeLazy || !!state.timeExplorer;
+export const timeChartsRenderable = () => !state.timePlaceholder && !state.timeUnavailable && (!state.timeLazy || !!state.timeExplorer);
 
 // Entering time mode: eager render for small datasets, or the chosen
 // scope's charts (falling back to a prompt) for big lazy ones.
 async function enterTimeMode() {
+    if (state.timeUnavailable) {
+        timeScopeSection.classList.add("hidden");
+        showTimePlaceholders(state.timeUnavailable);
+        return;
+    }
     if (!state.timeLazy) {
         timeScopeSection.classList.add("hidden");
         populateControls();
@@ -171,6 +176,12 @@ async function enterTimeMode() {
     timeScopeSection.classList.remove("hidden");
     if (state.timeExplorer) {
         state.explorer = state.timeExplorer;
+        const light = JSON.parse(state.timeExplorer.light_metadata_json());
+        if (!light.range_start) {
+            state.metadata = light;
+            showTimePlaceholders("time_no_valid");
+            return;
+        }
         state.metadata = JSON.parse(state.timeExplorer.metadata_json());
         populateControls();
         await renderAll();
@@ -1116,6 +1127,15 @@ function openSpeciesTime() {
         );
     } catch (err) {
         showError(err && err.message ? err.message : String(err));
+        return;
+    }
+    const light = JSON.parse(scoped.light_metadata_json());
+    if (!light.range_start) {
+        state.explorer = scoped;
+        state.metadata = light;
+        showMode("time");
+        timeScopeSection.classList.add("hidden");
+        showTimePlaceholders(light.has_time_columns ? "time_no_valid" : "time_columns_missing");
         return;
     }
     state.explorer = scoped;

@@ -149,3 +149,56 @@ mod tests {
         assert_eq!(quote(""), "");
     }
 }
+
+/// Candidate columns in a maze taglist, or the children of digiKam's Species root.
+pub fn vocabulary(bytes: &[u8]) -> Result<Vec<(&'static str, Vec<String>)>> {
+    let text = std::str::from_utf8(bytes).context("not-utf8: vocabulary must be UTF-8")?;
+    let text = text.trim_start_matches(BOM);
+    let unique = |values: Vec<String>| {
+        let mut seen = std::collections::HashSet::new();
+        values.into_iter().filter(|v| !v.is_empty() && seen.insert(v.clone())).collect::<Vec<_>>()
+    };
+    let mut fields = Vec::new();
+    if text.lines().any(|line| line.trim_end() == "Species") {
+        let mut inside = false;
+        let mut values = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if line.starts_with('\t') {
+                if inside {
+                    values.push(line.trim().to_string());
+                }
+            } else {
+                inside = line.trim() == "Species";
+            }
+        }
+        fields.push(("Species", unique(values)));
+    } else {
+        let table = Table::parse(bytes)?;
+        for field in ["tag", "tagCN"] {
+            if let Some(col) = table.column(field) {
+                let values = (0..table.rows.len()).map(|r| table.cell(r, Some(col)).to_string()).collect();
+                fields.push((field, unique(values)));
+            }
+        }
+    }
+    fields.retain(|(_, values)| !values.is_empty());
+    if fields.is_empty() {
+        bail!("bad-vocabulary: expected a tag/tagCN CSV column or indented tags under Species");
+    }
+    Ok(fields)
+}
+
+#[cfg(test)]
+mod vocabulary_tests {
+    use super::*;
+
+    #[test]
+    fn taglist_uses_writable_columns_and_digikam_species_children() {
+        let csv = "\u{feff}mazeNameCN,tag,tagCN\r\n灰狐,Fox,Fox 灰狐\r\n名,Blank,无动物\r\n灰狐,Fox,Fox 灰狐\r\n";
+        let fields = vocabulary(csv.as_bytes()).unwrap();
+        assert_eq!(fields, vec![("tag", vec!["Fox".to_string(), "Blank".into()]), ("tagCN", vec!["Fox 灰狐".to_string(), "无动物".into()])]);
+        let txt = "\u{feff}Species\r\n\t无动物\r\n\t不确定物种\r\n\t无动物\r\nPeople\r\n\tPerson\r\n";
+        assert_eq!(vocabulary(txt.as_bytes()).unwrap()[0].1, ["无动物", "不确定物种"]);
+        assert!(vocabulary(b"mazeNameCN\nFox\n").is_err());
+    }
+}

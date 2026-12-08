@@ -35,6 +35,19 @@ check("SVG is standalone: namespace, size, background first", /^<svg[^>]*xmlns="
 check("SVG has no page highlight left in it", !svg.includes("row-highlight") && !svg.includes("style=\"width: 100%"));
 const png = readFileSync(`${dir}/bridge-table_overview_month.png`);
 check("PNG at twice the chart's size", png.readUInt32BE(16) === 2640 && png.readUInt32BE(20) === 1520, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`);
+const setLanguage = async (lang) => {
+    await ev(`(() => { const select = document.querySelector("#lang-select"); select.value = ${JSON.stringify(lang)}; select.dispatchEvent(new Event("change")); })()`);
+};
+check("English export includes the legend and deployment tooltip", svg.includes(">media_count</text>") && svg.includes("Deployment: DQ6061"));
+await setLanguage("zh");
+for (const ext of ["svg", "png"]) rmSync(`${dir}/bridge-table_overview_month.${ext}`);
+await save("#overview-frame", "save-svg");
+await save("#overview-frame", "save-png");
+const chinese = readFileSync(`${dir}/bridge-table_overview_month.svg`, "utf8");
+check("Chinese SVG translates headings and tooltips and keeps site names", chinese.includes(">媒体数量</text>") && chinese.includes("位点：DQ6061") && chinese.includes("时间桶：") && chinese.includes(">DQ6061</text>"));
+const chinesePng = readFileSync(`${dir}/bridge-table_overview_month.png`);
+check("PNG redraws the translated legend at the original size", chinesePng.readUInt32BE(16) === png.readUInt32BE(16) && !chinesePng.equals(png));
+await setLanguage("en");
 // Dark theme: the background follows the page.
 await ev(`document.querySelector("#theme-toggle").click()`); await sleep(2500);
 rmSync(`${dir}/bridge-table_overview_month.svg`);

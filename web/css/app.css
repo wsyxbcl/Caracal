@@ -472,6 +472,18 @@ body:not(.has-table) .stack > :not(#section-upload, #current-source) {
     display: none;
 }
 
+#table-quality {
+    color: var(--muted);
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+}
+#table-quality summary { cursor: pointer; }
+#table-quality ul {
+    max-height: 35vh;
+    overflow-y: auto;
+    padding-inline-start: 1.5em;
+}
+
 .source-bar {
     display: flex;
     flex-wrap: wrap;

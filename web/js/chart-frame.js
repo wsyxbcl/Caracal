@@ -557,19 +557,21 @@ function namespaceSvgDefinitions(svg) {
 
 function localizeSvgTitles(svg) {
     if (currentLang === "zh") {
+        const labels = {
+            Deployment: "位点", Bucket: "时间桶", "Media count": "媒体数量",
+            Events: "事件数", Timestamp: "时间", Hour: "小时", Media: "媒体",
+            "Media type": "媒体类型", Path: "路径",
+        };
         for (const title of svg.querySelectorAll("title")) {
             const value = title.textContent || "";
-            title.textContent = value
-                .replaceAll("Deployment: ", "位点：")
-                .replaceAll("\nBucket: ", "\n时间桶：")
-                .replaceAll("\nMedia count: ", "\n媒体数量：")
-                .replaceAll("\nEvents: ", "\n事件数：")
-                .replaceAll("Timestamp: ", "时间：")
-                .replaceAll("\nHour: ", "\n小时：")
-                .replaceAll("\nMedia: image", "\n媒体：图片")
-                .replaceAll("\nMedia: video", "\n媒体：视频")
-                .replaceAll("\nMedia type: ", "\n媒体类型：")
-                .replaceAll("\nPath: ", "\n路径：");
+            title.textContent = value.replace(
+                /^(Deployment|Bucket|Media count|Events|Timestamp|Hour|Media|Media type|Path): (.*)$/gm,
+                (_, field, data) => {
+                    if (field === "Media" && data === "image") data = "图片";
+                    if (field === "Media" && data === "video") data = "视频";
+                    return labels[field] + "：" + data;
+                },
+            );
         }
 
         const svgTextZh = {
@@ -580,8 +582,20 @@ function localizeSvgTitles(svg) {
             detections: "有效探测次数",
             "independent captures": "独立捕获次数",
             "Hour of day": "每日时段",
+            "% of events": "事件占比（%）",
+            species: "物种",
         };
-        for (const textNode of svg.querySelectorAll("text")) {
+        // Charton renders axis and legend headings in bold. Tick labels and
+        // legend values may contain arbitrary deployment or species names.
+        const headings = svg.querySelectorAll('text[font-weight="bold"]');
+        const mediaLegend = Array.from(headings).some(node => node.textContent === "media");
+        if (mediaLegend) {
+            for (const node of svg.querySelectorAll('text[text-anchor="start"][font-weight="normal"]')) {
+                if (node.textContent === "image") node.textContent = "图片";
+                if (node.textContent === "video") node.textContent = "视频";
+            }
+        }
+        for (const textNode of headings) {
             const value = textNode.textContent?.trim();
             if (
                 value &&
@@ -605,6 +619,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // its own view box.
 function standaloneSvg(markup) {
     const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
+    localizeSvgTitles(svg);
     const [x, y, width, height] = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
     svg.setAttribute("xmlns", SVG_NS);
     svg.removeAttribute("style");

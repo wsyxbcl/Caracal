@@ -4,6 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>Deployment Timestamp Visualizer</title>
+        <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png" />
         <link rel="stylesheet" href="./css/app.css" />
         <script>
             // Set the theme before first paint to avoid a flash of the wrong theme.
@@ -168,6 +169,11 @@
                         <button class="link-button" id="bar-reload" type="button" disabled>Reload</button>
                     </span>
                 </div>
+                <details id="table-quality" hidden>
+                    <summary></summary>
+                    <ul></ul>
+                    <p hidden></p>
+                </details>
                 <section class="source" id="section-upload">
                     <div class="panel opener" id="opener">
                         <h2>
@@ -229,6 +235,7 @@
 
                 <section class="panel" id="section-overview">
                     <h2 id="overview-title">Overview heatmap</h2>
+                    <p id="time-participation" hidden></p>
                     <p id="overview-copy">
                         Deployment × time overview. Empty cells are forced to
                         white, and the crowded date axis is thinned after SVG
@@ -541,6 +548,8 @@
                                     <button type="button" class="secondary" data-view="grid"></button>
                                     <button type="button" class="secondary" data-view="table"></button>
                                 </div>
+                                <input type="file" id="review-tags-file" accept=".csv,.txt,text/csv,text/plain" hidden>
+                                <button class="secondary" id="review-tags-open" type="button"></button>
                                 <button class="secondary" id="review-undo" type="button"></button>
                                 <button class="secondary" id="review-copy-open" type="button"></button>
                                 <button id="review-export-open" type="button"></button>
@@ -548,6 +557,10 @@
                         </div>
                         <div class="rv-copy hidden" id="review-copy-panel" aria-live="polite"></div>
                         <div class="rv-copy hidden" id="review-export-panel"></div>
+                        <div id="review-tags-fields" class="rv-copy hidden">
+                            <label><span id="review-tags-column-label"></span> <select id="review-tags-column"></select></label>
+                            <button type="button" id="review-tags-apply"></button>
+                        </div>
                         <p class="rv-note hidden" id="review-note"></p>
                         <div class="rv-layout">
                             <div class="rv-filters" id="review-filters"></div>

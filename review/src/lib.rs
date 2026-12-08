@@ -3,6 +3,8 @@
 
 #[path = "../../src/deploy_path.rs"]
 mod deploy_path;
+#[path = "../../src/serval_time.rs"]
+mod serval_time;
 pub mod copy_name;
 pub mod edit;
 pub mod media_path;

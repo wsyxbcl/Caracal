@@ -67,7 +67,12 @@ const TAXON_FIELDS: [(&str, &str); 9] = [
     ("protectlevelnationalkey", "protectLevelNationalKey"),
 ];
 
+use crate::data::{frame_times, serval_time::{Issues, TimeColumns}};
+
 pub struct SpeciesData {
+    pub issues: Issues,
+    pub has_time_columns: bool,
+    range: (String, String),
     /// The table as read, plus a `deployment` derived from `path` when it has none.
     base: DataFrame,
     /// The columns of the file itself, in order: what a subset is written with.
@@ -105,8 +110,28 @@ impl SpeciesData {
             .finish()
             .context("failed to read CSV for species analysis")?;
         let cols = column_keys(&frame);
+        let time = TimeColumns::find(|name| cols.get(name).and_then(|actual| frame.get_column_index(actual)));
+        let times = frame_times(&frame, &time)?;
+        let paths = cols.get("path").and_then(|name| frame.column(name).ok()).and_then(|c| c.str().ok());
+        let mut issues = Issues::default();
+        let mut keep = Vec::with_capacity(times.len());
+        let (mut min, mut max): (Option<NaiveDateTime>, Option<NaiveDateTime>) = (None, None);
+        for (row, result) in times.into_iter().enumerate() {
+            keep.push(!matches!(result, Err(("read_failed" | "init_failed", _))));
+            match result {
+                Ok(time) => {
+                    min = Some(min.map_or(time, |lo| lo.min(time)));
+                    max = Some(max.map_or(time, |hi| hi.max(time)));
+                }
+                Err(("missing", _)) if !time.has_time() => (),
+                Err((kind, reason)) => issues.record(row + 2, paths.and_then(|p| p.get(row)).unwrap_or(""), kind, reason),
+            }
+        }
+        let date = |at: Option<NaiveDateTime>| at.map(|t| t.date().to_string()).unwrap_or_default();
+        let frame = if keep.contains(&false) { frame.filter(&keep.into_iter().collect())? } else { frame };
         let original = frame.get_column_names().into_iter().map(|name| name.to_string()).collect();
         Ok(Self {
+            issues, has_time_columns: time.has_time(), range: (date(min), date(max)),
             base: frame.clone(),
             original,
             frame,
@@ -120,6 +145,7 @@ impl SpeciesData {
     /// A frame in the same view, for the helpers that read one column of it.
     fn view(frame: DataFrame, cols: HashMap<String, String>) -> Self {
         Self {
+            issues: Issues::default(), has_time_columns: false, range: Default::default(),
             base: DataFrame::empty(),
             original: Vec::new(),
             frame,
@@ -242,22 +268,19 @@ impl SpeciesData {
     pub fn deployment_overview(&self) -> Result<DataFrame> {
         let base = Self::view(self.base.clone(), column_keys(&self.base));
         let dep = base.actual("deployment").ok_or_else(|| anyhow!("no 'deployment' column"))?.to_string();
-        let number = |canonical: &str, alias: &str, mean: bool| match base.actual(canonical) {
-            Some(name) => {
-                let value = col(name).cast(DataType::Float64);
-                (if mean { value.mean() } else { value.max() }).alias(alias)
-            }
-            None => lit(NULL).cast(DataType::Float64).alias(alias),
-        };
+        let camera_days = base.actual("camera_days")
+            .map(|name| col(name).cast(DataType::Float64).max())
+            .unwrap_or_else(|| lit(NULL).cast(DataType::Float64));
+        let (latitude, longitude) = base.mean_coordinates();
         base.frame
             .clone()
             .lazy()
             .filter(col(&dep).is_not_null())
             .group_by([col(&dep).cast(DataType::String).alias("deployment")])
             .agg([
-                number("latitude", "latitude", true),
-                number("longitude", "longitude", true),
-                number("camera_days", "camera_days", false),
+                latitude.alias("latitude"),
+                longitude.alias("longitude"),
+                camera_days.alias("camera_days"),
                 len().alias("rows"),
             ])
             .sort(["deployment"], SortMultipleOptions::default())
@@ -302,6 +325,8 @@ impl SpeciesData {
         self.cols.get(canonical).map(String::as_str)
     }
 
+    pub fn has_path(&self) -> bool { self.actual("path").is_some() }
+
     pub fn has_species(&self) -> bool { self.actual("species").is_some() }
     pub fn has_event_id(&self) -> bool { self.actual("event_id").is_some() }
     pub fn has_collection(&self) -> bool { self.actual("collection").is_some() }
@@ -323,26 +348,7 @@ impl SpeciesData {
     /// the time analysis reads it. Text order would not do: "2026/9/1" sorts
     /// after "2026/10/1". Values it cannot read are skipped.
     pub fn datetime_range(&self) -> (String, String) {
-        let Some(name) = self.actual("datetime") else {
-            return (String::new(), String::new());
-        };
-        let Ok(series) = self
-            .frame
-            .column(name)
-            .and_then(|c| c.as_materialized_series().cast(&DataType::String))
-        else {
-            return (String::new(), String::new());
-        };
-        let Ok(ca) = series.str() else {
-            return (String::new(), String::new());
-        };
-        let (mut lo, mut hi): (Option<NaiveDateTime>, Option<NaiveDateTime>) = (None, None);
-        for at in ca.into_iter().flatten().filter_map(parse_time) {
-            lo = Some(lo.map_or(at, |l| l.min(at)));
-            hi = Some(hi.map_or(at, |h| h.max(at)));
-        }
-        let date = |at: Option<NaiveDateTime>| at.map(|at| at.format("%Y-%m-%d").to_string()).unwrap_or_default();
-        (date(lo), date(hi))
+        self.range.clone()
     }
 
     /// Distinct, non-empty, sorted values of a column (cast to string first, so a
@@ -563,6 +569,19 @@ impl SpeciesData {
         self.actual("latitude").is_some() && self.actual("longitude").is_some()
     }
 
+    /// Average paired measurements, omitting Serval's (0, 0) placeholder.
+    fn mean_coordinates(&self) -> (Expr, Expr) {
+        let (Some(lat), Some(lon)) = (self.actual("latitude"), self.actual("longitude")) else {
+            let absent = lit(NULL).cast(DataType::Float64);
+            return (absent.clone(), absent);
+        };
+        let lat = col(lat).cast(DataType::Float64);
+        let lon = col(lon).cast(DataType::Float64);
+        let valid = lat.clone().is_not_null().and(lon.clone().is_not_null())
+            .and(lat.clone().neq(lit(0.0)).or(lon.clone().neq(lit(0.0))));
+        (lat.filter(valid.clone()).mean(), lon.filter(valid).mean())
+    }
+
     /// Per-deployment rows for the spatial RAI map: deployment, lat, lon,
     /// camera_days, and the selected species' event count. All deployments in
     /// scope are returned (events = 0 where the species is absent) so they still
@@ -576,14 +595,16 @@ impl SpeciesData {
         species: &str,
     ) -> Result<DataFrame> {
         let dep = self.actual("deployment").ok_or_else(|| anyhow!("no 'deployment' column"))?.to_string();
-        let lat = self.actual("latitude").ok_or_else(|| anyhow!("no 'latitude' column"))?.to_string();
-        let lon = self.actual("longitude").ok_or_else(|| anyhow!("no 'longitude' column"))?.to_string();
+        if !self.has_map_columns() {
+            bail!("deployment points need latitude and longitude columns");
+        }
+        let (lat, lon) = self.mean_coordinates();
         let species_col = self.actual("species").ok_or_else(|| anyhow!("no 'species' column"))?.to_string();
 
         // Every deployment in scope + its coordinates and camera days.
         let mut aggs = vec![
-            col(&lat).cast(DataType::Float64).mean().alias("lat"),
-            col(&lon).cast(DataType::Float64).mean().alias("lon"),
+            lat.alias("lat"),
+            lon.alias("lon"),
         ];
         aggs.push(match self.actual("camera_days") {
             Some(days) => col(days).cast(DataType::Float64).max().alias("camera_days"),
@@ -624,38 +645,38 @@ impl SpeciesData {
         deployments: &[String],
         species: &str,
     ) -> Result<DataFrame> {
-        let dt_col = self.actual("datetime").ok_or_else(|| anyhow!("no 'datetime' column"))?.to_string();
         let species_col = self.actual("species").ok_or_else(|| anyhow!("no 'species' column"))?.to_string();
 
         let lf = self
             .scoped(project, collections, deployments)
             .filter(col(&species_col).cast(DataType::String).eq(lit(species.to_string())));
 
-        let mut sel = vec![col(&dt_col).cast(DataType::String).alias("__dt")];
-        if let Some(event) = self.actual("event_id") {
-            sel.push(col(event).cast(DataType::String).alias("__ev"));
+        let mut sel = Vec::new();
+        for key in ["datetime", "xmp_update_datetime", "event_id"] {
+            if let Some(name) = self.actual(key) {
+                sel.push(col(name).alias(key));
+            }
+        }
+        if !self.has_time_columns {
+            bail!("missing required time column 'datetime' or 'xmp_update_datetime'");
         }
         let df = lf.select(sel).collect().context("failed to gather activity rows")?;
-
+        let time = TimeColumns::find(|name| df.get_column_index(name));
+        let times = frame_times(&df, &time)?;
         let mut counts = [0i64; 24];
-        let dt = df.column("__dt")?.str()?;
-        if self.has_event_id() {
-            // Assign each distinct event to the hour of its earliest detection.
-            let ev = df.column("__ev")?.str()?;
-            let mut earliest: HashMap<String, NaiveDateTime> = HashMap::new();
-            for (d, e) in dt.into_iter().zip(ev.into_iter()) {
-                let (Some(d), Some(e)) = (d, e) else { continue };
-                let Some(at) = parse_time(d) else { continue };
-                earliest.entry(e.to_string()).and_modify(|cur| *cur = (*cur).min(at)).or_insert(at);
+        if let Ok(event) = df.column("event_id") {
+            let mut earliest: HashMap<&str, NaiveDateTime> = HashMap::new();
+            for (time, id) in times.into_iter().zip(event.str()?) {
+                if let (Ok(at), Some(id)) = (time, id) {
+                    earliest.entry(id).and_modify(|cur| *cur = (*cur).min(at)).or_insert(at);
+                }
             }
             for at in earliest.into_values() {
                 counts[at.hour() as usize] += 1;
             }
         } else {
-            for d in dt.into_iter().flatten() {
-                if let Some(at) = parse_time(d) {
-                    counts[at.hour() as usize] += 1;
-                }
+            for at in times.into_iter().flatten() {
+                counts[at.hour() as usize] += 1;
             }
         }
 
@@ -705,13 +726,6 @@ fn fill_column(
     };
     frame.with_column(Series::new(name.as_str().into(), merged))?;
     Ok(())
-}
-
-/// A datetime cell read the way the time analysis reads it, so every format
-/// it accepts (e.g. Excel's "2026/1/14 9:38") counts here too. `None` for a
-/// value it would reject.
-fn parse_time(s: &str) -> Option<NaiveDateTime> {
-    crate::data::parse_datetime_text(s, 0, "datetime").ok()
 }
 
 /// Taxon levels in hierarchy order (drives the cascading dropdowns).
@@ -907,6 +921,15 @@ dep3,赤狐,e5,34.7,101.4,25
         let subset = sd.filtered_csv(PROJECT_ALL, &[], &["dep1".to_string()], "Fox").unwrap();
         assert!(subset.starts_with("path,species,datetime\n"), "{subset}");
         assert_eq!(subset.lines().count(), 2);
+    }
+
+    #[test]
+    fn coordinates_ignore_placeholders_and_keep_equator_sites() {
+        let csv = "deployment,species,latitude,longitude\nA,Fox,0,0\nA,Fox,0,42\nA,Fox,10,\n";
+        let data = SpeciesData::from_csv_text(csv).unwrap();
+        let sites = data.deployment_points(PROJECT_ALL, &[], &[], "Fox").unwrap();
+        assert_eq!(sites.column("lat").unwrap().f64().unwrap().get(0), Some(0.0));
+        assert_eq!(sites.column("lon").unwrap().f64().unwrap().get(0), Some(42.0));
     }
 
     #[test]

@@ -1,0 +1,169 @@
+// Mixed Serval inputs through the normal upload, Time, Species and Media views.
+import assert from "node:assert/strict";
+import WebSocket from "ws";
+
+const [page] = process.argv.slice(2);
+const browser = process.env.CARACAL_QUALITY_CDP || "http://127.0.0.1:9223";
+const tab = await (await fetch(browser + "/json/new?about:blank", { method: "PUT" })).json();
+const ws = new WebSocket(tab.webSocketDebuggerUrl);
+await new Promise((resolve) => ws.once("open", resolve));
+let sequence = 0;
+const pending = new Map();
+const exceptions = [];
+ws.on("message", (message) => {
+    const data = JSON.parse(message);
+    if (data.id) {
+        pending.get(data.id)?.(data);
+        pending.delete(data.id);
+    }
+    if (data.method === "Runtime.exceptionThrown") exceptions.push(data.params.exceptionDetails);
+});
+function send(method, params = {}) {
+    return new Promise((resolve) => {
+        const id = ++sequence;
+        pending.set(id, resolve);
+        ws.send(JSON.stringify({ id, method, params }));
+    });
+}
+async function evaluate(expression) {
+    const reply = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (reply.result.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception.description);
+    return reply.result.result.value;
+}
+async function until(expression) {
+    for (let i = 0; i < 100; i++) {
+        if (await evaluate(expression)) return;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(expression + " — " + await evaluate("document.querySelector('#error')?.textContent") + JSON.stringify(exceptions));
+}
+async function upload(csv, name, waitForOpen = true) {
+    await evaluate(`(() => {
+        const source = new DataTransfer();
+        source.items.add(new File([${JSON.stringify(csv)}], ${JSON.stringify(name)}));
+        const input = document.querySelector("#csv-upload");
+        input.files = source.files;
+        input.dispatchEvent(new Event("change"));
+    })()`);
+    if (waitForOpen) await until(`document.querySelector("#current-source-name").textContent === ${JSON.stringify(name)}`);
+}
+const click = (id) => evaluate(`document.querySelector(${JSON.stringify(id)}).click()`);
+try {
+    await send("Runtime.enable");
+    await send("Page.enable");
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: 'localStorage.setItem("serval_charton.lang", "en")' });
+    await send("Page.navigate", { url: page });
+    await until('document.querySelector("#intro-lede")?.textContent && document.documentElement.lang === "en"');
+    for (const [name, status, species] of [["tags", "read_status", true], ["init", "xmp_status", false], ["old", "", true]]) {
+        await click("#mode-time");
+        const header = ["path", "deployment", "datetime", "xmp_update_datetime", ...(species ? ["species"] : []), ...(status ? [status, "read_error"] : [])];
+        const field = (file, original, update, state, error) =>
+            ["A/" + file + ".jpg", "A", original, update, ...(species ? ["Fox"] : []), ...(status ? [state, error] : [])].join(",");
+        const success = status === "xmp_status" ? "created" : "succeeded";
+        const rows = [
+            field("normal", "2001-01-01", "2025-07-04 11:23:34", success, ""),
+            field("missing", "", "", success, ""),
+            field("invalid", "2025-07-04", "typo", success, ""),
+        ];
+        if (status) rows.push(field("failed", "", "ignored", "failed", "read error from Serval"));
+        await upload([header.join(","), ...rows].join("\n"), name + ".csv");
+        await until(`document.querySelector("#metric-rows").textContent === "${rows.length} rows" && document.querySelector("#overview-frame svg")`);
+        assert.equal(await evaluate('document.querySelector("#time-participation").textContent'), "1 row used in time analysis");
+        assert.match(await evaluate('document.querySelector("#metric-range").textContent'), /2025-07-04/);
+        const details = 'document.querySelector("#table-quality")';
+        await until(`!${details}.hidden`);
+        assert.match(await evaluate(details + '.querySelector("summary").textContent'), new RegExp((status ? "1" : "0") + " failed · 1 missing time · 1 malformed time"));
+        await evaluate(details + ".open = true");
+        await until(details + '.querySelector("li")');
+        const paths = await evaluate(details + '.querySelector("ul").textContent');
+        assert.match(paths, /missing\.jpg/);
+        assert.match(paths, /invalid\.jpg.*typo/);
+        if (status) assert.match(paths, status === "read_status" ? /failed\.jpg.*read error from Serval/ : /failed\.jpg.*Serval log/);
+        if (species) {
+            await click("#mode-species");
+            await until('document.querySelector("#species-table-wrap tr[data-species=Fox]")');
+            assert.equal(await evaluate('document.querySelector("#species-table-wrap tr[data-species=Fox]").cells[2].textContent.trim()'), "3");
+        }
+        await click("#mode-review");
+        await until('document.querySelector("#review-summary")?.textContent.includes("3")');
+        await click('[data-view="table"]');
+        await until('document.querySelectorAll(".rv-name").length === 3');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".rv-name")].map(e => e.textContent.trim()).sort()'), ["invalid.jpg", "missing.jpg", "normal.jpg"]);
+        console.log("ok   " + name + " counts, time precedence, diagnostics and visible media");
+    }
+    await upload("path,deployment,species\nA/untimed.jpg,A,Fox", "no-time-columns.csv");
+    await until('document.querySelector(".rv-name")?.textContent === "untimed.jpg"');
+    await click("#mode-time");
+    await until('document.querySelector("#overview-frame").textContent.includes("datetime or xmp_update_datetime")');
+    console.log("ok   missing columns allow Media and explain the Time limitation");
+    await upload("unrelated\noops", "bad-replacement.csv", false);
+    await until('document.querySelector("#error").textContent.includes("bad-replacement.csv")');
+    assert.equal(await evaluate('document.querySelector("#current-source-name").textContent'), "no-time-columns.csv");
+    assert.match(await evaluate('document.querySelector("#overview-frame").textContent'), /datetime or xmp_update_datetime/);
+    console.log("ok   failed replacement restores the original missing-column explanation");
+    await upload("path,deployment,datetime,read_status\nA/failed.jpg,A,nonsense,failed", "failed-only.csv");
+    await until('document.querySelector("#overview-frame").textContent.includes("No rows")');
+    assert.match(await evaluate('document.querySelector("#table-quality summary").textContent'), /1 failed · 0 missing time · 0 malformed time/);
+    console.log("ok   failed-only input keeps its diagnostic available");
+    const choose = (selector, value) => evaluate(`(() => {
+        const select = document.querySelector(${JSON.stringify(selector)});
+        select.value = ${JSON.stringify(value)};
+        select.dispatchEvent(new Event("change"));
+    })()`);
+    const checkEmptyScope = async () => {
+        await until('document.querySelector("#overview-frame").textContent.includes("No rows")');
+        await choose("#lang-select", "zh");
+        await click("#theme-toggle");
+        await until('document.querySelector("#overview-frame").textContent.includes("没有时间有效")');
+        assert.equal(await evaluate('document.querySelector("#export-inventory-xlsx").disabled'), true);
+        assert.equal(await evaluate('document.querySelectorAll("#inventory-frame tbody tr, #overview-frame svg").length'), 0);
+        await choose("#lang-select", "en");
+    };
+    await upload("path,deployment,datetime,species\nA/good.jpg,A,2025-01-01,Fox\nA/missing.jpg,A,,Hare", "species-scope.csv");
+    await until('document.querySelector("#overview-frame svg")');
+    await click("#mode-species");
+    await until('document.querySelector("#species-table-wrap tr[data-species=Hare]")');
+    await click("#species-table-wrap tr[data-species=Hare]");
+    await click("#species-open-time");
+    await checkEmptyScope();
+    console.log("ok   untimed species selection clears charts and inventory across language and theme changes");
+    await click("#mode-time");
+    const deployments = Array.from({ length: 121 }, (_, i) => ["A/" + i + ".jpg", "A" + i, "", "untimed"].join(","));
+    await upload(["path,deployment,datetime,collection", "A/good.jpg,good,2025-01-01,timed", ...deployments].join("\n"), "collection-scope.csv");
+    await until('document.querySelector("#time-collection option[value=timed]")');
+    await choose("#time-collection", "timed");
+    await until('document.querySelector("#overview-frame svg")');
+    await choose("#time-collection", "untimed");
+    await checkEmptyScope();
+    console.log("ok   untimed collection replaces the previous collection's charts and inventory");
+    const badRows = Array.from({ length: 501 }, (_, i) => `A/file${i}.jpg,A,,Fox`);
+    const large = ["path,deployment,datetime,species", "A/valid.jpg,A,2025-01-01,Fox", ...badRows].join("\n");
+    for (const mode of ["time", "review"]) {
+        await click("#mode-" + mode);
+        if (mode === "review") await until('document.querySelector("#review-summary")?.textContent.includes("502")');
+        await evaluate(`(async () => {
+            const model = ${mode === "time" ? '(await import("./pkg/serval_charton_web.js")).WasmExplorer' : '(await import("./pkg-review/caracal_review.js")).ReviewSession'};
+            const preview = model.prototype.issue_preview_json;
+            window.previewReads = 0;
+            model.prototype.issue_preview_json = function () {
+                window.previewReads++;
+                return preview.call(this);
+            };
+        })()`);
+        await upload(large, mode + "-large.csv");
+        const details = 'document.querySelector("#table-quality")';
+        await until('!' + details + '.hidden && ' + details + '.querySelector("summary").textContent.includes("501 missing time") && !' + details + '.open');
+        assert.equal(await evaluate('window.previewReads'), 0);
+        assert.equal(await evaluate(details + '.querySelectorAll("li").length'), 0);
+        await evaluate(details + ".open = true");
+        await until(details + '.querySelectorAll("li").length === 200');
+        assert.equal(await evaluate('window.previewReads'), 1);
+        assert.match(await evaluate(details + '.querySelector("li:last-child").textContent'), /file199.jpg/);
+        assert.match(await evaluate(details + '.querySelector("p").textContent'), /301/);
+        console.log("ok   " + mode + " large table keeps details lazy and caps the preview at 200 rows");
+    }
+    assert.deepEqual(exceptions, []);
+} finally {
+    ws.close();
+    await fetch(browser + "/json/close/" + tab.id);
+}

@@ -77,11 +77,13 @@ Open PowerShell in the project root.
 
 ### 1. Build the WASM frontend bundle
 
-This generates `web/pkg`, which the native executable embeds at compile time.
+This generates `web/pkg` and `web/pkg-review`, which the native executable embeds at compile time.
 
 ```powershell
 cd web
 wasm-pack build --release --target web --out-dir pkg
+cd ../review
+wasm-pack build --release --target web --out-dir ../web/pkg-review
 cd ..
 ```
 
@@ -165,7 +167,7 @@ Or by double-clicking:
 
 - The native executable embeds the current `web/index.html` and `web/pkg/*` at compile time.
 - The `Deployment inventory` panel can export the `trap_info` template workbook (`trap_info_template.xlsx`) directly in the browser, with deployment name and start/end time prefilled.
-- Rebuild `web/pkg` first, then rebuild the executable.
+- Rebuild both WASM packages first, then rebuild the executable.
 - `cargo build --release` from `web` builds the frontend crate only; use the project root to build `caracal.exe`.
 - The browser page is local-only; there is no remote backend.
 - Large datasets may still make the browser-side WASM app feel heavy. That affects runtime performance, not installation.
@@ -176,6 +178,8 @@ Or by double-clicking:
 ```powershell
 cd web
 wasm-pack build --release --target web --out-dir pkg
+cd ../review
+wasm-pack build --release --target web --out-dir ../web/pkg-review
 cd ..
 cargo build --release
 target\release\caracal.exe

@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::deploy_path::{deployment_from_path, detect_deployment_path_index, get_path_levels};
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
+#[path = "serval_time.rs"]
+pub(crate) mod serval_time;
+use serval_time::TimeColumns;
+use chrono::{ Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
 #[cfg(not(target_arch = "wasm32"))]
 use clap::ValueEnum;
 use polars::prelude::*;
@@ -214,13 +217,20 @@ impl PreparedData {
         R: Read + Seek + Send + Sync + MmapBytesReader,
     {
         let (frame, indices) = parse_frame(reader)?;
+        let time = TimeColumns::find(|name| frame.get_column_index(name));
+        if !time.has_time() {
+            bail!("missing required time column 'datetime' or 'xmp_update_datetime'");
+        }
+        let times = frame_times(&frame, &time)?;
+        let valid: BooleanChunked = times.iter().map(|t| t.is_ok()).collect();
+        let frame = frame.filter(&valid)?;
         let (row_deployments, deployment_source) =
             resolve_deployments(&frame, &indices, deploy_path_index)?;
         let mut rows = Vec::with_capacity(frame.height());
 
-        for (row_index, deployment) in row_deployments.into_iter().enumerate() {
+        for (row_index, (deployment, timestamp)) in row_deployments.into_iter().zip(times.into_iter().flatten()).enumerate() {
             rows.push(EventRow::from_dataframe_row(
-                &frame, &indices, deployment, row_index,
+                &frame, &indices, deployment, row_index, timestamp,
             )?);
         }
 
@@ -325,10 +335,8 @@ impl EventRow {
         indices: &ColumnIndices,
         deployment: String,
         row_index: usize,
+        timestamp: NaiveDateTime,
     ) -> Result<Self> {
-        let row_number = row_index + 2;
-
-        let timestamp = parse_effective_timestamp(frame, indices, row_index, row_number)?;
         let path = optional_trimmed_string(frame, indices.path, row_index)?.unwrap_or_default();
         let media_type = indices
             .media_type
@@ -342,8 +350,7 @@ impl EventRow {
 
         let latitude = read_gps_value(frame, indices.latitude, row_index)?;
         let longitude = read_gps_value(frame, indices.longitude, row_index)?;
-        let has_gps = latitude.is_some_and(|value| value != 0.0)
-            && longitude.is_some_and(|value| value != 0.0);
+        let has_gps = latitude.zip(longitude).is_some_and(|(lat, lon)| lat != 0.0 || lon != 0.0);
 
         Ok(Self {
             deployment,
@@ -407,8 +414,6 @@ fn summarize_rows(rows: &[EventRow]) -> Vec<DeploymentSummary> {
 struct ColumnIndices {
     path: usize,
     deployment: Option<usize>,
-    datetime: usize,
-    xmp_update_datetime: Option<usize>,
     media_type: Option<usize>,
     latitude: Option<usize>,
     longitude: Option<usize>,
@@ -420,10 +425,6 @@ impl ColumnIndices {
             .get_column_index("path")
             .context("missing required column 'path'")?;
         let deployment = frame.get_column_index("deployment");
-        let datetime = frame
-            .get_column_index("datetime")
-            .context("missing required column 'datetime'")?;
-        let xmp_update_datetime = frame.get_column_index("xmp_update_datetime");
         let media_type = frame.get_column_index("media_type");
         let latitude = frame.get_column_index("latitude");
         let longitude = frame.get_column_index("longitude");
@@ -431,8 +432,6 @@ impl ColumnIndices {
         Ok(Self {
             path,
             deployment,
-            datetime,
-            xmp_update_datetime,
             media_type,
             latitude,
             longitude,
@@ -601,84 +600,13 @@ fn optional_trimmed_string(
     }
 }
 
-fn parse_effective_timestamp(
-    frame: &DataFrame,
-    indices: &ColumnIndices,
-    row_index: usize,
-    row_number: usize,
-) -> Result<NaiveDateTime> {
-    if let Some(update_index) = indices.xmp_update_datetime {
-        if let Some(raw_update) = optional_trimmed_string(frame, update_index, row_index)?
-            .filter(|value| !value.is_empty())
-        {
-            return parse_datetime_text(&raw_update, row_number, "xmp_update_datetime");
-        }
-    }
-
-    let raw_datetime =
-        required_trimmed_string(frame, indices.datetime, row_index, "datetime", row_number)?;
-    parse_datetime_text(&raw_datetime, row_number, "datetime")
-}
-
-pub(crate) fn parse_datetime_text(raw: &str, row_number: usize, column_name: &str) -> Result<NaiveDateTime> {
-    let value = raw.trim();
-    if value.is_empty() {
-        bail!("missing {column_name} at row {row_number}");
-    }
-
-    // Camera time is local: an offset, when present, is ignored rather than
-    // applied, as Serval does. Converting to UTC would move a 10:46+08:00
-    // capture to 02:46 and into the wrong hour of the hour-of-day heatmap.
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(value) {
-        return Ok(parsed.naive_local());
-    }
-
-    for format in [
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y/%m/%d %H:%M:%S%.f",
-        "%Y/%m/%dT%H:%M:%S%.f",
-        "%Y:%m:%d %H:%M:%S%.f",
-    ] {
-        if let Ok(parsed) = NaiveDateTime::parse_from_str(value, format) {
-            return Ok(parsed);
-        }
-    }
-
-    for format in [
-        "%Y-%m-%d %H:%M:%S%.f%:z",
-        "%Y-%m-%dT%H:%M:%S%.f%:z",
-        "%Y/%m/%d %H:%M:%S%.f%:z",
-        "%Y/%m/%dT%H:%M:%S%.f%:z",
-    ] {
-        if let Ok(parsed) = DateTime::parse_from_str(value, format) {
-            return Ok(parsed.naive_local());
-        }
-    }
-
-    // Minute precision (no seconds) — e.g. Excel exports "2026/1/14 9:38".
-    // chrono parses non-zero-padded month/day/hour, so this covers "1/14 9:38" too.
-    for format in [
-        "%Y-%m-%d %H:%M",
-        "%Y-%m-%dT%H:%M",
-        "%Y/%m/%d %H:%M",
-        "%Y/%m/%dT%H:%M",
-        "%Y:%m:%d %H:%M",
-    ] {
-        if let Ok(parsed) = NaiveDateTime::parse_from_str(value, format) {
-            return Ok(parsed);
-        }
-    }
-
-    for format in ["%Y-%m-%d", "%Y/%m/%d", "%Y:%m:%d"] {
-        if let Ok(parsed) = NaiveDate::parse_from_str(value, format) {
-            return parsed
-                .and_hms_opt(0, 0, 0)
-                .ok_or_else(|| anyhow!("datetime is out of range at row {row_number}"));
-        }
-    }
-
-    bail!("failed to parse {column_name} value '{value}' at row {row_number}")
+/// All imported CSV columns are strings. Borrow their chunks once for the row scan.
+pub(crate) fn frame_times<'a>(frame: &'a DataFrame, columns: &TimeColumns)
+    -> Result<Vec<Result<NaiveDateTime, (&'static str, &'a str)>>> {
+    let cells = frame.get_columns().iter().map(|c| c.str().ok()).collect::<Vec<_>>();
+    Ok((0..frame.height()).map(|row| columns.read(|i| {
+        cells[i].and_then(|c| c.get(row)).unwrap_or("")
+    })).collect())
 }
 
 fn compare_deployment_names(left: &str, right: &str) -> Ordering {
@@ -1157,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn gps_requires_both_coordinates_nonzero() {
+    fn gps_accepts_either_coordinate_zero() {
         let csv = "path,deployment,datetime,latitude,longitude\n\
             a.jpg,withgps,2025-03-01 06:00:00,31.2,121.4\n\
             b.jpg,zeros,2025-03-01 06:00:00,0,0\n\
@@ -1166,7 +1094,7 @@ mod tests {
         let data = PreparedData::from_csv_text(csv, None).expect("parse csv");
         assert!(summary(&data, "withgps").has_gps);
         assert!(!summary(&data, "zeros").has_gps);
-        assert!(!summary(&data, "partial").has_gps);
+        assert!(summary(&data, "partial").has_gps);
         assert!(!summary(&data, "empty").has_gps);
     }
 
@@ -1264,7 +1192,7 @@ mod tests {
             "2024/05/15 10:46:46-05:00",
             "2024-05-15 10:46:46",
         ] {
-            assert_eq!(parse_datetime_text(raw, 2, "datetime").unwrap(), expected, "{raw}");
+            assert_eq!(serval_time::parse_datetime_text(raw, 2, "datetime").unwrap(), expected, "{raw}");
         }
 
         let csv = "path,deployment,datetime\n\

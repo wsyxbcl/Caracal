@@ -23,6 +23,9 @@ pub struct Pair {
 #[derive(Clone, Debug, Serialize)]
 pub struct Labels {
     pub pairs: Vec<Pair>,
+    /// Original and current pairs for observation rows after a species or individual changes in place.
+    #[serde(skip)]
+    pub sources: Option<Vec<(Pair, Pair)>>,
     /// -1 (rejected) to 5; 0 is "no rating", None is an empty cell.
     pub rating: Option<i8>,
 }
@@ -44,6 +47,7 @@ impl Labels {
             pairs
         };
         self.rating == other.rating && sorted(self) == sorted(other)
+            && self.sources.iter().flatten().all(|(original, current)| original == current)
     }
 }
 
@@ -101,7 +105,7 @@ pub struct DeploymentSource {
 /// The columns the model reads and the export writes.
 pub struct Columns {
     pub path: usize,
-    pub species: usize,
+    pub species: Option<usize>,
     pub individual: Option<usize>,
     pub rating: Option<usize>,
     pub datetime: Option<usize>,
@@ -116,7 +120,8 @@ impl Columns {
         let Some(path) = table.column("path") else {
             bail!("missing-column: the table has no 'path' column");
         };
-        let Some(species) = table.column("species") else {
+        let species = table.column("species");
+        if species.is_none() && table.column("xmp_status").is_none() {
             bail!("missing-column: the table has no 'species' column");
         };
         Ok(Columns {
@@ -139,7 +144,8 @@ pub struct Records {
     pub columns: Columns,
     pub all: Vec<Record>,
     /// For each table row, its record.
-    pub row_record: Vec<usize>,
+    pub row_record: Vec<Option<usize>>,
+    pub issues: crate::serval_time::Issues,
     pub deployment_source: DeploymentSource,
     /// Every file in each `Order`, sorted once: time, deployment and name do
     /// not change with edits, and re-sorting on every filter change is the
@@ -178,8 +184,25 @@ impl Records {
         let mut by_media: HashMap<String, usize> = HashMap::new();
         let mut all: Vec<Record> = Vec::new();
         let mut row_record = Vec::with_capacity(table.rows.len());
+        let time = crate::serval_time::TimeColumns::find(|name| {
+            table.column(name).or_else(|| (name == "datetime").then_some(columns.datetime).flatten())
+        });
+        let mut issues = crate::serval_time::Issues::default();
         for row in 0..table.rows.len() {
             let path = table.cell(row, Some(columns.path));
+            let timestamp = match time.read(|index| table.cell(row, Some(index))) {
+                Ok(value) => Some(value),
+                Err((kind, reason)) => {
+                    if time.has_time() || kind != "missing" {
+                        issues.record(row + 2, path, kind, reason);
+                    }
+                    if matches!(kind, "read_failed" | "init_failed") {
+                        row_record.push(None);
+                        continue;
+                    }
+                    None
+                }
+            };
             let media = media_of(path).to_string();
             let index = *by_media.entry(media.clone()).or_insert_with(|| {
                 let parts = components(&media);
@@ -194,17 +217,17 @@ impl Records {
                     deployment: String::new(),
                     datetime: String::new(),
                     rows: Vec::new(),
-                    original: Labels { pairs: Vec::new(), rating: None },
-                    current: Labels { pairs: Vec::new(), rating: None },
+                    original: Labels { pairs: Vec::new(), sources: None, rating: None },
+                    current: Labels { pairs: Vec::new(), sources: None, rating: None },
                     is_changed: false,
                 });
                 all.len() - 1
             });
-            row_record.push(index);
+            row_record.push(Some(index));
             let record = &mut all[index];
             record.rows.push(row);
             let pair = Pair {
-                species: table.cell(row, Some(columns.species)).to_string(),
+                species: table.cell(row, columns.species).to_string(),
                 individual: table.cell(row, columns.individual).to_string(),
             };
             if !record.original.pairs.contains(&pair) {
@@ -214,7 +237,7 @@ impl Records {
                 record.original.rating = parse_rating(table.cell(row, columns.rating));
             }
             if record.datetime.is_empty() {
-                record.datetime = table.cell(row, columns.datetime).to_string();
+                record.datetime = timestamp.map(|t| t.to_string()).unwrap_or_default();
             }
             if record.deployment.is_empty() && columns.deployment.is_some() {
                 record.deployment = table.cell(row, columns.deployment).to_string();
@@ -279,7 +302,7 @@ impl Records {
             record.folder = folder;
         }
 
-        Ok(Records { table, columns, all, row_record, deployment_source, orders: Default::default() })
+        Ok(Records { table, columns, all, row_record, issues, deployment_source, orders: Default::default() })
     }
 
     pub fn changed_count(&self) -> usize {
@@ -368,6 +391,9 @@ impl Records {
             if counted(Facet::Deployment) {
                 *deployments.entry(&record.deployment).or_default() += 1;
             }
+            if counted(Facet::MediaType) {
+                counts.media_types[record.video as usize] += 1;
+            }
             if counted(Facet::Folder) {
                 *folders.entry(&record.folder).or_default() += 1;
             }
@@ -403,6 +429,7 @@ pub struct Filters {
     pub species: Vec<String>,
     pub individuals: Vec<String>,
     pub ratings: Vec<i8>,
+    pub video: Option<bool>,
     pub deployments: Vec<String>,
     pub folders: Vec<String>,
     /// Inclusive dates, `yyyy-mm-dd`; empty is open.
@@ -432,6 +459,7 @@ enum Facet {
     Rating,
     Deployment,
     Folder,
+    MediaType,
 }
 
 struct Query<'a> {
@@ -459,9 +487,9 @@ impl<'a> Query<'a> {
         self.passes(record, &labels.species(), &labels.individuals()).iter().all(|&ok| ok)
     }
 
-    /// Whether the record passes each filter: the five facets (in `Facet`
+    /// Whether the record passes each filter: the six facets (in `Facet`
     /// order), then the date range, the time of day, then "changed only".
-    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 8] {
+    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 9] {
         let any_of = |wanted: &HashSet<&str>, values: &[&str]| {
             wanted.is_empty()
                 || (values.is_empty() && wanted.contains(""))
@@ -474,6 +502,7 @@ impl<'a> Query<'a> {
             filters.ratings.is_empty() || filters.ratings.contains(&rating_bucket(record.current.rating)),
             self.deployments.is_empty() || self.deployments.contains(record.deployment.as_str()),
             self.folders.is_empty() || self.folders.contains(record.folder.as_str()),
+            filters.video.is_none_or(|video| video == record.video),
             in_range(&record.datetime, &filters.from, &filters.to),
             in_hours(&record.datetime, &filters.time_from, &filters.time_to),
             !filters.changed || record.changed(),
@@ -577,6 +606,8 @@ pub struct Counts {
     pub individuals: Vec<(String, usize)>,
     /// Ratings -1 (rejected) to 5, with 0 counting empty cells too.
     pub ratings: [usize; 7],
+    /// Photo and video counts under all other filters.
+    pub media_types: [usize; 2],
     pub deployments: Vec<(String, usize)>,
     pub folders: Vec<(String, usize)>,
 }
@@ -591,6 +622,15 @@ mod tests {
 
     fn find<'a>(records: &'a Records, name: &str) -> &'a Record {
         records.all.iter().find(|r| r.name == name).unwrap()
+    }
+
+    #[test]
+    fn media_type_combines_with_other_facets() {
+        let r = records("path,species,rating,datetime\n/a.jpg,Fox,3,2024-01-01 01:00:00\n/b.MOV.xmp,Fox,3,2024-01-01 02:00:00\n/c.mp4,Hare,5,2024-01-01 03:00:00\n");
+        let filters: Filters = serde_json::from_str(r#"{"video":true,"species":["Fox"],"ratings":[3],"time_to":"02:30"}"#).unwrap();
+        assert_eq!(r.query(&filters, Order::Name), [1]);
+        assert_eq!(r.counts(&filters).total, 1);
+        assert_eq!(r.counts(&filters).media_types, [1, 1]);
     }
 
     /// Waxbill's `rows_merge_per_file_and_counts_are_faceted`, unchanged in substance.

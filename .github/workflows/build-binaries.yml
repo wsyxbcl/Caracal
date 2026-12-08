@@ -44,7 +44,7 @@ jobs:
             ~/.cargo/bin/wasm-pack
             ~/.cargo/git
             ~/.cargo/registry
-          key: ${{ runner.os }}-wasm-cargo-${{ env.WASM_PACK_VERSION }}-${{ hashFiles('web/Cargo.lock') }}
+          key: ${{ runner.os }}-wasm-cargo-${{ env.WASM_PACK_VERSION }}-${{ hashFiles('web/Cargo.lock', 'review/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-wasm-cargo-${{ env.WASM_PACK_VERSION }}-
             ${{ runner.os }}-wasm-cargo-
@@ -63,11 +63,17 @@ jobs:
         working-directory: web
         run: wasm-pack build --release --target web --out-dir pkg
 
-      - name: Upload web/pkg
+      - name: Build web/pkg-review
+        working-directory: review
+        run: wasm-pack build --release --target web --out-dir ../web/pkg-review
+
+      - name: Upload browser packages
         uses: actions/upload-artifact@v4
         with:
           name: web-pkg
-          path: web/pkg/
+          path: |
+            web/pkg/
+            web/pkg-review/
           if-no-files-found: error
           retention-days: 7
 
@@ -118,11 +124,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-native-cargo-
 
-      - name: Download web/pkg
+      - name: Download browser packages
         uses: actions/download-artifact@v4
         with:
           name: web-pkg
-          path: web/pkg
+          path: web
 
       - name: Build release binary
         run: cargo build --release --locked

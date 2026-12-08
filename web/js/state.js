@@ -8,6 +8,8 @@ export const state = {
     // these keep the originals so we can restore.
     fullExplorer: null,
     fullMetadata: null,
+    timeUnavailable: null,
+    timePlaceholder: null,
     timeLazy: false, // does time analysis require a scope selection?
     timeExplorer: null, // the scoped explorer (built on demand)
 };

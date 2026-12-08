@@ -181,7 +181,7 @@ async function reopen(previous) {
     currentTable = previous;
     updateSourceControls();
     if (!previous || previous !== analysisTable || !state.explorer) return;
-    showFacts(state.metadata);
+    showFacts(currentTable.facts);
     try {
         if (inSpeciesMode()) {
             renderSpecies();
@@ -189,14 +189,49 @@ async function reopen(previous) {
             populateControls();
             await renderAll();
         } else {
-            showTimePlaceholders();
+            showTimePlaceholders(state.timePlaceholder || state.timeUnavailable || "time_scope_prompt");
         }
     } catch {
         /* the error about the failed table is the one to show */
     }
 }
 
+const quality = document.getElementById("table-quality");
+let lastCounts;
+let issuesLanguage;
+function showQuality() {
+    const counts = currentTable?.issueCounts;
+    if (counts === lastCounts && issuesLanguage === currentLang) return;
+    if (counts !== lastCounts) quality.open = false;
+    lastCounts = counts;
+    issuesLanguage = currentLang;
+    quality.hidden = !counts || !(counts.failed + counts.missing + counts.malformed);
+    quality.querySelector("ul").replaceChildren();
+    quality.querySelector("p").hidden = true;
+    if (quality.hidden) return;
+    quality.querySelector("summary").textContent = t("static", "quality_summary", counts);
+    if (quality.open) showIssuePaths();
+}
+function showIssuePaths() {
+    const list = quality.querySelector("ul");
+    if (!quality.open || !lastCounts || list.childElementCount) return;
+    const preview = JSON.parse(currentTable.issuePreview());
+    const items = document.createDocumentFragment();
+    for (const [row, path, kind, reason] of preview) {
+        const item = document.createElement("li");
+        item.textContent = [t("static", "quality_row", { row }), path, t("static", "quality_" + kind), reason].filter(Boolean).join(" · ");
+        items.append(item);
+    }
+    list.append(items);
+    const remaining = lastCounts.failed + lastCounts.missing + lastCounts.malformed - preview.length;
+    const note = quality.querySelector("p");
+    note.hidden = remaining === 0;
+    note.textContent = remaining ? t("static", "quality_remaining", { n: remaining }) : "";
+}
+quality.addEventListener("toggle", showIssuePaths);
+
 function updateSourceControls() {
+    showQuality();
     // Until a table is open the page is the opener alone; after, a line under
     // the header names the table.
     document.body.classList.toggle("has-table", Boolean(currentTable));
@@ -321,8 +356,8 @@ function applyLanguage() {
     applyStaticText();
     updateSourceControls();
     refreshErrorText();
-    if (state.metadata && !sourceFacts.classList.contains("hidden")) {
-        showFacts(state.metadata);
+    if (currentTable?.facts && !sourceFacts.classList.contains("hidden")) {
+        showFacts(currentTable.facts);
     }
     updateDetailText();
     if (state.metadata) {
@@ -340,6 +375,7 @@ function applyLanguage() {
         updateOpenTimeButton();
         renderSpecies();
     }
+    if (state.timePlaceholder && !inSpeciesMode()) showTimePlaceholders(state.timePlaceholder);
     reviewModule?.applyText();
     renderSectionNav();
 }
@@ -367,9 +403,19 @@ async function loadExplorer(
     // path level); another table starts with nothing added.
     applyAddedInfo(nextExplorer, currentTable?.key);
     const light = JSON.parse(nextExplorer.light_metadata_json());
-    const lazy = light.has_collection && light.deployments > LAZY_TIME_THRESHOLD;
-    const full = lazy ? null : JSON.parse(nextExplorer.metadata_json());
+    // A usable table can still have no time chart. Keep its other views available.
+    const unavailable = !light.has_time_columns ? "time_columns_missing"
+        : !light.range_start ? "time_no_valid" : null;
+    const canOpenWithoutTime = light.has_path && light.rows;
+    const timeUnavailable = canOpenWithoutTime ? unavailable : null;
+    const lazy = !timeUnavailable && light.has_collection && light.deployments > LAZY_TIME_THRESHOLD;
+    const full = lazy || timeUnavailable ? null : JSON.parse(nextExplorer.metadata_json());
     analysisTable = currentTable;
+    currentTable.issueCounts = light.issue_counts;
+    currentTable.issuePreview = () => nextExplorer.issue_preview_json();
+    currentTable.facts = light;
+    state.timeUnavailable = timeUnavailable;
+    showQuality();
     keepAddedInfoFor(currentTable?.key);
 
     state.explorer = nextExplorer;
@@ -392,14 +438,13 @@ async function loadExplorer(
     state.timeExplorer = null;
     state.timeLazy = lazy;
     populateTimeScope();
-    if (state.timeLazy) {
-        showTimePlaceholders();
+    if (timeUnavailable || state.timeLazy) {
+        showTimePlaceholders(timeUnavailable || "time_scope_prompt");
     } else {
         // Small dataset: build the full time model now and render.
         timeScopeSection.classList.add("hidden");
         state.metadata = full;
         state.fullMetadata = full;
-        showFacts(state.metadata);
         populateControls();
         await renderAll();
     }
@@ -780,6 +825,7 @@ async function openReview() {
     setHash(linkHash("review"));
     reviewModule ??= await import("./review.js");
     await reviewModule.open(currentTable);
+    showQuality();
 }
 
 async function enterReview() {
@@ -854,11 +900,14 @@ async function openFromBridge(base, hint, pathIndex = -1, options = {}) {
         return response;
     };
     let file;
+    let writeView;
     try {
         const info = await (await ask("info")).json();
         if (info.bridge !== 1) throw new Error("not a Waxbill bridge");
         const path = info.table || hint || "";
-        const bytes = await (await ask("table")).arrayBuffer();
+        const response = await ask("table");
+        writeView = response.headers.get("X-Caracal-View");
+        const bytes = await response.arrayBuffer();
         file = new File([bytes], splitTablePath(path).name || "table.csv", { type: "text/csv" });
         hint = path;
     } catch {
@@ -871,7 +920,7 @@ async function openFromBridge(base, hint, pathIndex = -1, options = {}) {
         }
         return;
     }
-    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint }, pathIndex, options);
+    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint, writeView }, pathIndex, options);
 }
 
 // The link's table and source stay in the address while their table is open

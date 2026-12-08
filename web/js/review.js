@@ -3,10 +3,11 @@
 // caracal-review wasm (review/ in the repo), loaded with this module, so the
 // charting bundle is not needed here.
 
-import initReview, { ReviewSession } from "../pkg-review/caracal_review.js";
+import initReview, { ReviewSession, vocabulary_json } from "../pkg-review/caracal_review.js";
 import { clearError, showError } from "./errors.js";
 import { currentLang, t } from "./i18n.js";
 import * as media from "./media.js";
+import { renderWriteback } from "./review-writeback.js";
 import { VirtualGrid } from "./review-grid.js";
 import { escAttr, escHtml } from "./util.js";
 
@@ -35,6 +36,11 @@ const el = {
     exportOpen: document.getElementById("review-export-open"),
     exportPanel: document.getElementById("review-export-panel"),
     filters: document.getElementById("review-filters"),
+    tagsFile: document.getElementById("review-tags-file"),
+    tagsOpen: document.getElementById("review-tags-open"),
+    tagsFields: document.getElementById("review-tags-fields"),
+    tagsColumn: document.getElementById("review-tags-column"),
+    tagsApply: document.getElementById("review-tags-apply"),
     batch: document.getElementById("review-batch"),
     mediaLink: document.getElementById("review-media-link"),
     mediaRecall: document.getElementById("review-media-recall"),
@@ -60,6 +66,9 @@ let session = null;
 let table = null; // { bytes, name, size }
 let level = null; // forced deployment path level, or null to detect
 let filters = noFilters();
+let importedTags = new Set();
+let tagFields = [];
+let tagRequest = 0;
 let order = "time";
 let shown = []; // record indices in display order, fixed until refresh()
 let page = 0;
@@ -105,6 +114,7 @@ function noFilters() {
         species: [],
         individuals: [],
         ratings: [],
+        video: null,
         deployments: [],
         folders: [],
         from: "",
@@ -145,11 +155,19 @@ export async function open(nextTable) {
         }
         buildMs = Math.round(performance.now() - t0);
         table = nextTable;
+        tagRequest++;
+        importedTags.clear();
+        tagFields = [];
+        el.tagsFields.classList.add("hidden");
         level = null;
         // A table Waxbill serves comes with its media; another table does not
         // keep them.
         if (table.source?.kind === "bridge") link = { kind: "remote", base: table.source.base, label: "Waxbill" };
         else if (link?.kind === "remote") link = null;
+        if (!table.issueCounts) {
+            table.issueCounts = JSON.parse(next.issue_counts_json());
+            table.issuePreview = () => session.issue_preview_json();
+        }
         build([], next);
     }
     render();
@@ -264,6 +282,9 @@ export function applyText() {
     for (const option of el.order.options) {
         option.textContent = t("review", `order_${option.value}`);
     }
+    el.tagsOpen.textContent = t("review", "import_tags");
+    el.tagsApply.textContent = t("review", "apply");
+    document.getElementById("review-tags-column-label").textContent = t("review", "tag_column");
     el.undo.textContent = t("review", "undo");
     el.exportOpen.textContent = t("review", "export_open");
     el.keys.textContent = t("review", "keys");
@@ -289,6 +310,8 @@ function refresh() {
     // the filters now hide.
     const now = new Set(shown);
     selected = new Set([...selected].filter((i) => now.has(i)));
+    if (!now.has(focus)) focus = null;
+    if (!now.has(anchor)) anchor = null;
     page = Math.min(page, Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1));
     render();
 }
@@ -338,6 +361,9 @@ function renderSummary(counts) {
     el.note.classList.toggle("hidden", !note);
     if (note) {
         el.note.append(t("review", note.kind, { n: fmt(note.n) }));
+        if ((note.kind === "restored" || note.kind === "dropped") && table.source?.writeView) {
+            el.note.append(" ", t("review", "writeback_unverified"));
+        }
         if (note.kind === "restored") {
             const discard = document.createElement("button");
             discard.type = "button";
@@ -358,6 +384,13 @@ function renderFilters(counts) {
         <span class="rv-filter-title">${escHtml(t("review", "filters"))}</span>
         <button type="button" class="link-button" data-action="clear-filters">${escHtml(t("review", "clear_filters"))}</button>
     </div>`);
+
+    const [photos, videos] = counts.media_types;
+    const types = [["all", null, photos + videos], ["photos", false, photos], ["videos", true, videos]];
+    blocks.push(`<fieldset class="rv-facet">
+        <legend>${escHtml(t("review", "media_type"))}</legend>
+        ${types.map(([key, value, n]) => `<label class="rv-check"><input type="radio" name="rv-media-type" data-action="media-type" value="${key}"${value === filters.video ? " checked" : ""}><span class="rv-check-label">${escHtml(t("review", key))}</span><span class="rv-count">${fmt(n)}</span></label>`).join("")}
+    </fieldset>`);
 
     // Ratings: one row per value.
     const ratingRows = [];
@@ -512,8 +545,8 @@ function renderList() {
         <span>${escHtml(t("review", "page", { from: fmt(shown.length ? start + 1 : 0), to: fmt(Math.min(start + PAGE_SIZE, shown.length)), n: fmt(shown.length) }))}</span>
         <button type="button" class="secondary" data-action="next"${page >= pages - 1 ? " disabled" : ""}>${escHtml(t("review", "next"))}</button>`;
 
-    if (editor) {
-        el.list.querySelector(".rv-add-input")?.focus();
+    if (editor && viewing === null) {
+        el.list.querySelector(".rv-add-input")?.select();
     }
 }
 
@@ -553,7 +586,10 @@ function individualChips(record) {
 }
 
 function chip(field, value, label) {
-    return `<span class="rv-chip">${escHtml(label)}<button type="button" data-action="remove" data-field="${field}" data-value="${escAttr(value)}" aria-label="${escAttr(t("review", "remove", { value }))}">×</button></span>`;
+    const name = field === "species"
+        ? `<button type="button" data-action="rename" data-field="species" data-value="${escAttr(value)}" title="${escAttr(t("review", "rename_tag", { value }))}" aria-label="${escAttr(t("review", "rename_tag", { value }))}">${escHtml(label)}</button>`
+        : escHtml(label);
+    return `<span class="rv-chip">${name}<button type="button" data-action="remove" data-field="${field}" data-value="${escAttr(value)}" aria-label="${escAttr(t("review", "remove", { value }))}">×</button></span>`;
 }
 
 function adder(record, field) {
@@ -562,7 +598,9 @@ function adder(record, field) {
             field === "individual" && record.species.length > 1
                 ? `<select class="rv-add-species" aria-label="${escAttr(t("review", "col_species"))}">${record.species.map((s) => `<option>${escHtml(s)}</option>`).join("")}</select>`
                 : "";
-        return `<span class="rv-add-box"><input class="rv-add-input" list="rv-values-${field}" aria-label="${escAttr(t("review", "add"))}">${choose}</span>`;
+        const apply = editor.from === undefined ? "" :
+            `<button type="button" class="secondary" data-action="save-tag">${escHtml(t("review", "apply"))}</button>`;
+        return `<span class="rv-add-box"><input class="rv-add-input" list="rv-values-${field}" value="${escAttr(editor.from ?? "")}" aria-label="${escAttr(editor.from ? t("review", "rename_tag", { value: editor.from }) : t("review", "add"))}">${choose}${apply}</span>`;
     }
     return `<button type="button" class="rv-add" data-action="add" data-field="${field}" aria-label="${escAttr(t("review", "add"))}" title="${escAttr(t("review", "add"))}">+</button>`;
 }
@@ -582,7 +620,42 @@ function renderDatalists() {
         }
         const values = JSON.parse(session.values_json(field)).map(([v]) => v);
         knownValues[field] = new Set(values);
-        list.innerHTML = values.map((v) => `<option value="${escAttr(v)}"></option>`).join("");
+        if (field === "species") for (const tag of importedTags) knownValues[field].add(tag);
+        list.innerHTML = [...knownValues[field]].map((v) => `<option value="${escAttr(v)}"></option>`).join("");
+    }
+}
+
+function applyVocabulary() {
+    const field = tagFields.find(([name]) => name === el.tagsColumn.value);
+    if (!field) return;
+    const before = knownValues.species.size;
+    for (const tag of field[1]) importedTags.add(tag);
+    renderDatalists();
+    note = { kind: "imported_tags", n: knownValues.species.size - before };
+    tagFields = [];
+    el.tagsFields.classList.add("hidden");
+    clearError();
+    render();
+}
+
+async function loadVocabulary() {
+    const file = el.tagsFile.files[0];
+    if (!file) return;
+    const request = ++tagRequest;
+    tagFields = [];
+    el.tagsFields.classList.add("hidden");
+    el.tagsFile.value = "";
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (request !== tagRequest) return;
+        tagFields = JSON.parse(vocabulary_json(bytes));
+        const best = tagFields.map(([, values]) => values.filter((v) => knownValues.species.has(v)).length);
+        el.tagsColumn.replaceChildren(...tagFields.map(([field, values]) => new Option(`${field} · ${values[0]}`, field)));
+        el.tagsColumn.selectedIndex = best.indexOf(Math.max(...best));
+        if (tagFields.length === 1) applyVocabulary();
+        else el.tagsFields.classList.remove("hidden");
+    } catch (error) {
+        if (request === tagRequest) showError(message(error));
     }
 }
 
@@ -1150,7 +1223,7 @@ function renderViewer() {
             ${row(t("review", "path"), `<span class="rv-path">${escHtml(record.media)}</span> <button type="button" class="link-button" data-action="copy">${escHtml(t("review", "copy_path"))}</button>`)}
         </div>
         <p class="rv-hint">${escHtml(t("review", "viewer_keys"))}</p>`;
-    if (editor) el.viewerSide.querySelector(".rv-add-input")?.focus();
+    if (editor) el.viewerSide.querySelector(".rv-add-input")?.select();
 }
 
 async function showViewerMedia() {
@@ -1285,13 +1358,12 @@ function rate(indices, rating) {
     edit({ op: "rating", files: mediaOf(indices), rating });
 }
 
-function commitEditor() {
-    const box = el.section.querySelector(".rv-add-box");
+function commitEditor(box) {
     const value = box?.querySelector(".rv-add-input")?.value.trim();
     const species = box?.querySelector(".rv-add-species")?.value;
-    const { index, field } = editor;
+    const { index, field, from } = editor;
     editor = null;
-    if (!value) {
+    if (!value || value === from) {
         render();
         return;
     }
@@ -1300,7 +1372,8 @@ function commitEditor() {
         return;
     }
     const files = mediaOf([index]);
-    if (field === "species") edit({ op: "add_species", files, species: value });
+    if (from !== undefined) edit({ op: "rename_species", files, from, to: value });
+    else if (field === "species") edit({ op: "add_species", files, species: value });
     else edit({ op: "add_individual", files, individual: value, species: species ?? null });
 }
 
@@ -1440,6 +1513,7 @@ function renderExport() {
             <button type="button" data-action="export-download"${exporting.choice ? "" : " disabled"}>${escHtml(t("review", "export_download"))}</button>
             <button type="button" class="secondary" data-action="export-close">${escHtml(t("review", "copy_close"))}</button>
         </div>`;
+    if (table.source?.writeView) renderWriteback(el.exportPanel, table, session, currentLang);
 }
 
 function downloadExport() {
@@ -1472,6 +1546,9 @@ function wire() {
         page = 0;
         refresh();
     });
+    el.tagsOpen.addEventListener("click", () => el.tagsFile.click());
+    el.tagsFile.addEventListener("change", loadVocabulary);
+    el.tagsApply.addEventListener("click", applyVocabulary);
     el.undo.addEventListener("click", undo);
     // One panel at a time: opening one closes the other (unless it is copying).
     el.exportOpen.addEventListener("click", () => {
@@ -1521,6 +1598,8 @@ function wire() {
             const at = list.indexOf(value);
             if (target.checked && at < 0) list.push(value);
             if (!target.checked && at >= 0) list.splice(at, 1);
+        } else if (target.dataset.action === "media-type") {
+            filters.video = target.value === "all" ? null : target.value === "videos";
         } else if (target.dataset.date) {
             filters[target.dataset.date] = target.value;
         } else if (target.dataset.action === "changed-only") {
@@ -1641,7 +1720,7 @@ function wire() {
         if (!event.target.classList.contains("rv-add-input")) return;
         if (event.key === "Enter") {
             event.preventDefault();
-            commitEditor();
+            commitEditor(event.target.closest(".rv-add-box"));
         } else if (event.key === "Escape") {
             event.stopPropagation();
             editor = null;
@@ -1707,8 +1786,10 @@ function recordAction(i, control) {
         const files = mediaOf([i]);
         if (field === "species") edit({ op: "remove_species", files, species: value });
         else edit({ op: "remove_individual", files, individual: value });
-    } else if (action === "add") {
-        editor = { index: i, field };
+    } else if (action === "save-tag") {
+        commitEditor(control.closest(".rv-add-box"));
+    } else if (action === "add" || action === "rename") {
+        editor = { index: i, field, from: action === "rename" ? value : undefined };
         renderItems();
     }
 }

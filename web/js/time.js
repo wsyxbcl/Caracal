@@ -186,6 +186,7 @@ export function renderInventory() {
 }
 
 export function populateControls() {
+    state.timePlaceholder = null;
     deploymentSelect.innerHTML = "";
     for (const option of state.metadata.deployment_options) {
         const node = document.createElement("option");
@@ -310,6 +311,7 @@ async function renderHour() {
 }
 
 export async function renderAll() {
+    showTimeParticipation(state.metadata.rows, state.metadata.rows_display);
     await renderOverview();
     await renderDetail();
     await renderHour();
@@ -349,6 +351,8 @@ async function applyTimeScope() {
     const project = timeProjectSelect.value;
     const collection = timeCollectionSelect.value;
     if (!collection) {
+        state.explorer = state.fullExplorer;
+        state.metadata = state.fullMetadata;
         state.timeExplorer = null;
         showTimePlaceholders();
         return;
@@ -362,13 +366,29 @@ async function applyTimeScope() {
         showError(err && err.message ? err.message : String(err));
         return;
     }
+    const light = JSON.parse(state.timeExplorer.light_metadata_json());
+    state.explorer = state.timeExplorer;
+    if (!light.range_start) {
+        state.metadata = light;
+        showTimePlaceholders("time_no_valid");
+        return;
+    }
     state.explorer = state.timeExplorer;
     state.metadata = JSON.parse(state.timeExplorer.metadata_json());
     populateControls();
     await renderAll();
 }
 
+function showTimeParticipation(rows, display) {
+    const label = document.getElementById("time-participation");
+    label.hidden = rows === null;
+    label.textContent = rows === null ? "" : t("static", rows === 1 ? "time_one_row" : "time_rows", { n: display });
+}
+
 export function showTimePlaceholders(key = "time_scope_prompt") {
+    state.timePlaceholder = key;
+    showTimeParticipation(key === "time_columns_missing" || key === "time_no_valid" ? 0 : null, "0");
+    exportInventoryButton.disabled = true;
     const msg = `<div class="placeholder">${escHtml(t("static", key))}</div>`;
     controlsPanel.classList.add("hidden");
     overviewFrame.innerHTML = msg;
@@ -409,7 +429,7 @@ bucketSelect.addEventListener("change", async () => {
 
 timeProjectSelect.addEventListener("change", () => {
     populateTimeCollections();
-    showTimePlaceholders(); // wait for a collection pick
+    applyTimeScope(); // clears the previous collection
 });
 timeCollectionSelect.addEventListener("change", async () => {
     try {

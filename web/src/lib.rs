@@ -550,9 +550,9 @@ impl WasmExplorer {
     pub fn light_metadata_json(&self) -> Result<String, JsValue> {
         let (range_start, range_end) = self.species.datetime_range();
         let deployments = self.species.deployment_count();
-        let rows = self.species.row_count();
+        let rows = self.species.row_count() + self.species.issues.counts.failed;
         #[derive(Serialize)]
-        struct LightMetadata {
+        struct LightMetadata<'a> {
             rows: usize,
             rows_display: String,
             deployments: usize,
@@ -561,6 +561,9 @@ impl WasmExplorer {
             range_end: String,
             has_species: bool,
             has_collection: bool,
+            has_time_columns: bool,
+            has_path: bool,
+            issue_counts: &'a data::serval_time::IssueCounts,
         }
         serde_json::to_string(&LightMetadata {
             rows,
@@ -571,8 +574,15 @@ impl WasmExplorer {
             range_end,
             has_species: self.species.has_species(),
             has_collection: self.species.has_collection(),
+            has_time_columns: self.species.has_time_columns,
+            has_path: self.species.has_path(),
+            issue_counts: &self.species.issues.counts,
         })
         .map_err(to_js_error)
+    }
+
+    pub fn issue_preview_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(self.species.issues.preview()).map_err(to_js_error)
     }
 
     /// Probe a CSV's `path` column so the UI can offer manual level selection

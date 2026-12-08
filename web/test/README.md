@@ -27,19 +27,20 @@ Most suites open real tables and real media, which are not committed. Their
 paths are read from `web/test/local.json` (copy `local.example.json`); git
 ignores it. `fixtures.py` then writes what the suites read (`e2e/as-tags.csv`,
 `e2e/events.csv`, `e2e/bridge-table.csv`, `unit/big-extra-sheet.xlsx`), also
-ignored. A suite whose paths are missing is reported as `skip`.
+ignored. The runner prepares only the files used by selected suites with available input paths. It reports a missing input as `skip`. If the stand-in has its inputs but fails to build or start, its suites fail and the runner exits with a nonzero status. Unknown suite names also produce a nonzero exit.
 
 | key | what it is | used by |
 | --- | --- | --- |
 | `table`, `media` | a tags table whose paths lie under `media`, with the photos, videos and XMP sidecars there (two collections, 地青 and 娘拉乡; the suites name files in them) | opener, fail, level, recall, review, media, media-fail, copy-folder, subset, and every suite that needs the stand-in |
-| `asTags` | a large tags table (20 MB), of which the rows with a species are kept | summary, activity, info, species-reopen, link-prompt, side |
-| `asEvents` | its `events_species_30m_LR_complete.csv`: events with taxonomy, coordinates and camera days | activity, empty, map, facet |
+| `asTags` | a large tags table (20 MB), of which the rows with a species are kept | summary, activity, info, card, species-reopen, link-prompt, side |
+| `asEvents` | its `events_species_30m_LR_complete.csv`: events with taxonomy, coordinates and camera days | activity, card, empty, map, facet |
 | `taglist`, `taglistOld` | the taglist of 2026-10-22 (with protection levels) and the one of 2026-07-02 | summary, activity, side-tables; info, side |
 | `trapInfo`, `trapInfo2` | two filled-in trap_info workbooks | info, sheet, side-tables, side |
 | `waxbillSrc` | a checkout of Waxbill: its `src/bridge.rs` is compiled, unchanged, into the stand-in | bridge, copy, highlight, mfilter, nav, save, select, viewer-side, link-prompt |
 
-Only link, species-chip, added, card, static and folder-alignment run from the
-repository alone. The expected counts are for the tables named in the
+The synthetic quality and writeback-ui browser suites run from the repository
+alone. The writeback suite starts a temporary HTTP endpoint and checks the
+actual requests on edit, partial failure, retry and undo. The expected counts are for the tables named in the
 maintainer's `local.json`; other tables will give other numbers. `map` also
 needs the internet, for map tiles.
 

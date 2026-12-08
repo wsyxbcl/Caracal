@@ -55,35 +55,37 @@ const P = () => state.page;
 const Q = () => state.page.replace(/\/$/, "");
 const B = () => state.bridge;
 const SUITES = [
-    ["opener", "opener-e2e.mjs", ["table", "media"], () => [P()], 32],
-    ["fail", "fail-e2e.mjs", ["table", "media"], () => [P()], 19],
+    ["quality", "quality-e2e.mjs", [], () => [P()], 10],
+    ["opener", "opener-e2e.mjs", ["bridge-table.csv"], () => [P()], 32],
+    ["fail", "fail-e2e.mjs", ["bridge-table.csv"], () => [P()], 19],
     ["link", "link-e2e.mjs", [], () => [Q(), e2e("taxon.csv")], 14],
-    ["link-prompt", "link-prompt-e2e.mjs", ["bridge", "asTags"], () => [P(), B()], 5],
+    ["link-prompt", "link-prompt-e2e.mjs", ["bridge", "as-tags.csv"], () => [P(), B()], 5],
     ["species-chip", "species-chip-e2e.mjs", [], () => [Q(), e2e("taxon.csv"), "taxon"], 5],
-    ["species-reopen", "species-reopen-e2e.mjs", ["asTags"], () => [P()], 4],
-    ["summary", "summary-e2e.mjs", ["asTags", "taglist"], () => [P()], 28],
-    ["activity", "activity-e2e.mjs", ["asTags", "asEvents", "taglist"], () => [P()], 18],
-    ["info", "info-e2e.mjs", ["asTags", "taglistOld", "trapInfo"], () => [P()], 32],
-    ["added", "added-e2e.mjs", [], () => [P()], 11],
-    ["card", "card-e2e.mjs", [], () => [P()], 8],
-    ["empty", "empty-e2e.mjs", ["asEvents"], () => [P()], 8],
+    ["species-reopen", "species-reopen-e2e.mjs", ["as-tags.csv"], () => [P()], 4],
+    ["summary", "summary-e2e.mjs", ["as-tags.csv", "taglist"], () => [P()], 28],
+    ["activity", "activity-e2e.mjs", ["as-tags.csv", "events.csv", "taglist"], () => [P()], 18],
+    ["info", "info-e2e.mjs", ["as-tags.csv", "taglistOld", "trapInfo"], () => [P()], 32],
+    ["added", "added-e2e.mjs", [], () => [P()], 15],
+    ["card", "card-e2e.mjs", ["as-tags.csv", "events.csv"], () => [P()], 8],
+    ["empty", "empty-e2e.mjs", ["events.csv"], () => [P()], 8],
     // On the live site 天地图 answers, so the three checks of falling back from it do not run.
-    ["map", "map-e2e.mjs", ["asEvents", "net"], () => [P()], () => (P().startsWith("https://caracal.hinature.cn") ? 15 : 18)],
-    ["facet", "facet-e2e.mjs", ["asEvents"], () => [P(), e2e("events.csv")], 8],
+    ["map", "map-e2e.mjs", ["events.csv", "net"], () => [P()], () => (P().startsWith("https://caracal.hinature.cn") ? 15 : 18)],
+    ["facet", "facet-e2e.mjs", ["events.csv"], () => [P(), e2e("events.csv")], 8],
     ["subset", "subset-e2e.mjs", ["media"], () => [Q(), e2e("subset.csv")], 2],
     ["level", "level-e2e.mjs", ["table", "media"], () => [Q(), config.table], 5],
-    ["review", "review-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "review")], 23],
+    ["review", "review-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "review")], 31],
     ["media", "media-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "media")], 35],
     // These two read the folder `media` leaves in the browser's private storage: keep them after it.
     ["recall", "recall-e2e.mjs", ["table", "media"], () => [Q(), config.table], 24],
     ["copy-folder", "copy-folder-e2e.mjs", ["table", "media"], () => [Q(), config.table], 4],
-    ["media-fail", "media-fail-e2e.mjs", ["table", "media"], () => [P()], 10],
+    ["media-fail", "media-fail-e2e.mjs", ["bridge-table.csv"], () => [P()], 10],
     ["bridge", "bridge-e2e.mjs", ["bridge"], () => [P(), B()], 35],
     ["copy", "copy-e2e.mjs", ["bridge"], () => [P(), B()], 24],
     ["highlight", "highlight-e2e.mjs", ["bridge"], () => [P(), B()], 11],
     ["mfilter", "mfilter-e2e.mjs", ["bridge"], () => [P(), B()], 13],
     ["nav", "nav-e2e.mjs", ["bridge"], () => [P(), B()], 17],
-    ["save", "save-e2e.mjs", ["bridge"], () => [P(), B(), join(OUT, "save")], 8],
+    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 5],
+    ["save", "save-e2e.mjs", ["bridge"], () => [P(), B(), join(OUT, "save")], 11],
     ["select", "select-e2e.mjs", ["bridge"], () => [P(), B()], 10],
     ["viewer-side", "viewer-side-e2e.mjs", ["bridge"], () => [P(), B()], 5],
 ].map(([name, file, needs, argv, expect]) => ({ name, file, needs, argv, expect, cwd: E2E }));
@@ -92,17 +94,37 @@ const SUITES = [
 // were not recorded before; these are from 2026-11-11.
 const UNITS = [
     ["static", "static-check.mjs", [], () => [WEB], null],
-    ["sheet", "sheet-test.mjs", ["trapInfo", "trapInfo2"], () => [], 10],
+    ["sheet", "sheet-test.mjs", ["big-extra-sheet.xlsx", "trapInfo2"], () => [], 10],
     ["side-tables", "side-tables-test.mjs", ["trapInfo", "trapInfo2", "taglist"], () => [], 11],
     ["side", "side-test.mjs", ["asTags", "trapInfo", "taglistOld"], () => [], 11],
 ].map(([name, file, needs, argv, expect]) => ({ name, file, needs, argv, expect, cwd: UNIT }));
+UNITS.push({ name: "writeback", file: "writeback.mjs", needs: [], argv: () => [], expect: 1, cwd: HERE });
 UNITS.push({ name: "folder-alignment", file: "folder-alignment.mjs", needs: [], argv: () => [], expect: 15, cwd: HERE });
 
-const state = { page: option("--base"), bridge: null, children: [], bridgeWhy: "" };
+const state = { page: option("--base"), bridge: null, children: [], bridgeFailure: "" };
 const wants = (name) => !only.length || only.includes(name);
 
+// Each generated file names its source paths in local.json.
+const fixtures = {
+    "as-tags.csv": ["asTags"],
+    "events.csv": ["asEvents"],
+    "bridge-table.csv": ["table", "media"],
+    "big-extra-sheet.xlsx": ["trapInfo"],
+};
+function inputs(suite) {
+    const needs = suite.needs.flatMap((key) => key === "bridge" ? ["waxbillSrc", "bridge-table.csv"] : [key]);
+    return [...new Set(needs.flatMap((key) => fixtures[key] ?? [key]))];
+}
+const suites = [...UNITS, ...SUITES];
+const names = new Set(["native", ...suites.map((s) => s.name)]);
+const unknown = only.filter((name) => !names.has(name));
+if (unknown.length) {
+    console.error(`Unknown suite: ${unknown.join(", ")}. Use --list to see suite names.`);
+    process.exit(2);
+}
 if (flag("--list")) {
-    for (const s of [...UNITS, ...SUITES]) console.log(`${s.name.padEnd(18)} ${s.file.padEnd(26)} ${s.needs.join(", ") || "nothing outside the repository"}`);
+    console.log("native             cargo test (root and review crates)");
+    for (const s of suites) console.log(`${s.name.padEnd(18)} ${s.file.padEnd(26)} ${inputs(s).join(", ") || "nothing outside the repository"}`);
     process.exit(0);
 }
 
@@ -176,31 +198,30 @@ async function browser() {
 // ---- Waxbill's local source -------------------------------------------------
 // Waxbill's own bridge.rs, built into a small program that shares one table.
 async function bridge() {
-    const source = config.waxbillSrc && join(config.waxbillSrc, "src", "bridge.rs");
-    if (!source || !existsSync(source)) return "no Waxbill source (waxbillSrc in local.json)";
-    if (!have("table") || !have("media")) return "no table and media (local.json)";
-    if (await up(`http://127.0.0.1:${BRIDGE_PORT}/`, 1).catch(() => false)) return `port ${BRIDGE_PORT} is taken (is Waxbill running?)`;
+    const source = resolve(config.waxbillSrc, "src", "bridge.rs");
+    if (await up(`http://127.0.0.1:${BRIDGE_PORT}/`, 1).catch(() => false)) throw new Error(`port ${BRIDGE_PORT} is taken (is Waxbill running?)`);
     const link = join(HERE, "bridge-harness", "src", "bridge.rs");
     rmSync(link, { force: true });
     symlinkSync(source, link);
     const build = spawnSync("cargo", ["build", "--release", "--quiet"], { cwd: join(HERE, "bridge-harness"), encoding: "utf8" });
-    if (build.status !== 0) return "the stand-in did not build:\n" + build.stderr.split("\n").slice(-12).join("\n");
+    if (build.status !== 0) throw new Error("the stand-in did not build:\n" + (build.error?.message ?? build.stderr.trim().split("\n").slice(-12).join("\n")));
     const child = spawn(join(HERE, "bridge-harness", "target", "release", "bridge-harness"), [e2e("bridge-table.csv")], { stdio: ["ignore", "pipe", "inherit"] });
     state.children.push(child);
-    const line = await new Promise((done) => {
+    const line = await new Promise((done, reject) => {
+        const timer = setTimeout(() => done(""), 10000);
+        const finish = (value) => { clearTimeout(timer); done(value); };
         let text = "";
         child.stdout.on("data", (chunk) => {
             text += chunk;
-            if (text.includes("\n")) done(text.split("\n")[0]);
+            if (text.includes("\n")) finish(text.split("\n")[0]);
         });
-        child.on("exit", () => done(""));
-        setTimeout(() => done(""), 10000);
+        child.once("exit", () => finish(""));
+        child.once("error", (error) => { clearTimeout(timer); reject(error); });
     });
     const url = line.split("\t")[1];
-    if (!url) return "the stand-in printed no address";
-    if (!url.includes(`:${BRIDGE_PORT}/`)) return `the stand-in listens at ${url}, and the suites expect port ${BRIDGE_PORT}`;
+    if (!url) throw new Error("the stand-in printed no address");
+    if (!url.includes(`:${BRIDGE_PORT}/`)) throw new Error(`the stand-in listens at ${url}, and the suites expect port ${BRIDGE_PORT}`);
     state.bridge = url;
-    return "";
 }
 
 // ---- running ----------------------------------------------------------------
@@ -211,7 +232,11 @@ const report = (name, verdict, detail = "") => {
 };
 
 function missing(suite) {
-    return suite.needs.filter((need) => (need === "bridge" ? !state.bridge : need === "net" ? false : !have(need)));
+    return inputs(suite).filter((key) => {
+        if (key === "net") return false;
+        if (key === "waxbillSrc") return !have(key) || !existsSync(join(config[key], "src", "bridge.rs"));
+        return !have(key);
+    });
 }
 
 function run(suite) {
@@ -230,7 +255,8 @@ function run(suite) {
 
 async function check(suite) {
     const lacking = missing(suite);
-    if (lacking.length) return report(suite.name, "skip", "needs " + lacking.join(", ") + (lacking.includes("bridge") && state.bridgeWhy ? `: ${state.bridgeWhy}` : ""));
+    if (lacking.length) return report(suite.name, "skip", "needs " + lacking.join(", "));
+    if (suite.needs.includes("bridge") && state.bridgeFailure) return report(suite.name, "FAIL", state.bridgeFailure);
     const started = Date.now();
     const { out, code, signal } = await run(suite);
     const lines = out.split("\n");
@@ -262,30 +288,21 @@ function native(name, cwd) {
 }
 
 // ---- the run ----------------------------------------------------------------
-try {
-    await import("ws");
-} catch {
-    console.error("The suites drive the browser through the `ws` package: run `npm install` in web/test first.");
-    process.exit(2);
-}
-for (const pkg of ["pkg/serval_charton_web_bg.wasm", "pkg-review/caracal_review_bg.wasm"]) {
-    if (!state.page && !existsSync(join(WEB, pkg))) {
-        console.error(`web/${pkg} is not built: see "Build" in README.md.`);
-        process.exit(2);
-    }
-}
-
 // What the suites read from the environment (their own names for local.json's paths).
 const ENV = { CARACAL_TEST_MEDIA: "media", CARACAL_TEST_TAGLIST: "taglist", CARACAL_TEST_TAGLIST_OLD: "taglistOld", CARACAL_TEST_TRAP_INFO: "trapInfo", CARACAL_TEST_TRAP_INFO_2: "trapInfo2", CARACAL_TEST_AS_TAGS: "asTags" };
 for (const [name, key] of Object.entries(ENV)) if (have(key)) process.env[name] = config[key];
 
-if (existsSync(join(HERE, "local.json"))) {
-    const made = spawnSync("python3", ["-I", join(HERE, "fixtures.py"), join(HERE, "local.json")], { encoding: "utf8" });
+const ready = suites.filter((s) => wants(s.name) && !missing(s).length);
+const neededFixtures = new Set(ready.flatMap((suite) => suite.needs)
+    .map((key) => key === "bridge" ? "bridge-table.csv" : key)
+    .filter((key) => Object.hasOwn(fixtures, key)));
+if (neededFixtures.size) {
+    const made = spawnSync("python3", ["-I", join(HERE, "fixtures.py"), join(HERE, "local.json"), ...neededFixtures], { encoding: "utf8" });
     if (made.status !== 0) {
-        console.error("fixtures.py failed:\n" + made.stderr);
+        console.error("fixtures.py failed:\n" + (made.error?.message ?? made.stderr));
         process.exit(2);
     }
-} else console.log("No web/test/local.json: suites that read tables outside the repository are skipped (see local.example.json).\n");
+}
 
 if (!flag("--no-native") && wants("native")) {
     native("native", REPO);
@@ -294,19 +311,34 @@ if (!flag("--no-native") && wants("native")) {
 for (const unit of UNITS) if (wants(unit.name)) await check(unit);
 
 const picked = SUITES.filter((s) => wants(s.name));
-if (picked.length) {
+if (picked.some((s) => ready.includes(s) && s.needs.includes("bridge"))) {
+    try {
+        await bridge();
+        console.log(`Waxbill stand-in at ${state.bridge}`);
+    } catch (error) {
+        state.bridgeFailure = error.message;
+    }
+}
+if (picked.some((s) => ready.includes(s) && !(s.needs.includes("bridge") && state.bridgeFailure))) {
+    try {
+        await import("ws");
+    } catch {
+        console.error("The suites drive the browser through the `ws` package: run `npm install` in web/test first.");
+        process.exit(2);
+    }
+    for (const pkg of ["pkg/serval_charton_web_bg.wasm", "pkg-review/caracal_review_bg.wasm"]) {
+        if (!state.page && !existsSync(join(WEB, pkg))) {
+            console.error(`web/${pkg} is not built: see "Build" in README.md.`);
+            process.exit(2);
+        }
+    }
     if (!state.page) {
         state.server = await serve();
         state.page = `http://127.0.0.1:${state.server.address().port}/`;
     }
     console.log(`\npage ${state.page}, browser: ${await browser()}`);
-    if (picked.some((s) => s.needs.includes("bridge"))) {
-        state.bridgeWhy = await bridge();
-        console.log(state.bridge ? `Waxbill stand-in at ${state.bridge}` : `no Waxbill stand-in: ${state.bridgeWhy}`);
-    }
-    console.log("");
-    for (const suite of picked) await check(suite);
 }
+for (const suite of picked) await check(suite);
 
 const tally = (verdict) => results.filter((r) => r.verdict === verdict).length;
 console.log(`\n${tally("ok")} passed, ${tally("FAIL")} failed, ${tally("skip")} skipped`);

@@ -8,6 +8,11 @@ use crate::edit::{Edit, History, Scope};
 use crate::records::{Filters, Order, Records};
 use crate::table::Table;
 
+#[wasm_bindgen]
+pub fn vocabulary_json(bytes: &[u8]) -> Result<String, JsValue> {
+    crate::table::vocabulary(bytes).map(|fields| json(&fields)).map_err(to_js)
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
@@ -52,6 +57,14 @@ impl ReviewSession {
         Ok(ReviewSession { records, history: History::default() })
     }
 
+    pub fn issue_counts_json(&self) -> String {
+        json(&self.records.issues.counts)
+    }
+
+    pub fn issue_preview_json(&self) -> String {
+        json(self.records.issues.preview())
+    }
+
     pub fn file_count(&self) -> usize {
         self.records.all.len()
     }
@@ -81,6 +94,15 @@ impl ReviewSession {
     pub fn counts_json(&self, filters_json: &str) -> Result<String, JsValue> {
         let filters: Filters = serde_json::from_str(filters_json).map_err(to_js)?;
         Ok(json(&self.records.counts(&filters)))
+    }
+
+    /// Baseline labels for a Waxbill handoff, aligned with records_json.
+    pub fn original_labels_json(&self, indices: &[u32]) -> String {
+        let labels: Vec<_> = indices.iter().filter_map(|&i| self.records.all.get(i as usize))
+            .map(|r| serde_json::json!({
+                "species": r.original.species(), "individuals": r.original.individuals(), "rating": r.original.rating
+            })).collect();
+        json(&labels)
     }
 
     pub fn records_json(&self, indices: &[u32]) -> String {

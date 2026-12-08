@@ -56,6 +56,53 @@ const facets = await ev(`[...document.querySelectorAll("#review-filters legend")
 console.log("      facets:", facets);
 await shot("02-loaded");
 
+// Import suggestions without touching records, then replace an existing chip.
+async function importTags(name, content) {
+  await ev(`(() => {
+    const input = document.querySelector("#review-tags-file");
+    const data = new DataTransfer();
+    data.items.add(new File([${JSON.stringify(content)}], ${JSON.stringify(name)}));
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+}
+const options = () => ev(`[...document.querySelectorAll("#rv-values-species option")].map(o => o.value)`);
+await importTags("tags.txt", "Species\r\n\t无动物\r\n\t不确定物种\r\n\t无动物\r\n");
+await until(`document.querySelector('#rv-values-species option[value="无动物"]')`);
+const tags = await options();
+check("digiKam tags merge without editing", tags.includes("不确定物种") && !tags.includes("Species") && tags.filter(v => v === "无动物").length === 1 && (await summary()) === s0);
+await importTags("tags.csv", "tag,tagCN,mazeNameCN\nDemo,Demo 示例,展示名\n");
+await until(`!document.querySelector("#review-tags-fields").classList.contains("hidden")`);
+await ev(`document.querySelector("#review-tags-column").value = "tagCN"; document.querySelector("#review-tags-apply").click()`);
+check("maze taglist uses the chosen writable column", (await options()).includes("Demo 示例") && !(await options()).includes("展示名") && (await summary()) === s0);
+const originalChip = await ev(`document.querySelector('[data-action="rename"]').dataset.value`);
+await ev(`document.querySelector('[data-action="rename"]').click()`);
+await ev(`(() => { const input = document.activeElement; input.value = "无动物"; input.closest(".rv-add-box").querySelector('[data-action="save-tag"]').click(); })()`);
+check("replace chip from imported vocabulary", await ev(`!!document.querySelector('[data-action="rename"][data-value="无动物"]')`) && (await summary()).includes("1 changed") && dialogs.length === 0);
+await ev(`document.querySelector("#review-undo").click()`);
+check("replace takes one undo", (await summary()) === s0 && (await ev(`document.querySelector('[data-action="rename"]').dataset.value`)) === originalChip);
+
+await ev(`document.querySelector('[data-action="media-type"][value="photos"]').click(); document.querySelector('[data-action="select"]').click(); document.querySelector('[data-action="media-type"][value="videos"]').click()`);
+const videoCount = await ev(`document.querySelectorAll("#review-list tbody tr").length`);
+check("videos filter clears hidden photo selection", videoCount > 0 && (await summary()).startsWith(videoCount + " of 126") && await ev(`[...document.querySelectorAll("#review-list tbody tr")].every(row => /\\.mp4$/i.test(row.querySelector(".rv-name").textContent.trim()) && !row.querySelector('[data-action="select"]').checked)`));
+// Supply the visible filenames through the folder-upload entry point. The copy
+// preview only needs names; it reads file bytes when the user starts copying.
+await ev(`(() => {
+  const input = document.querySelector("#review-folder-input");
+  const data = new DataTransfer();
+  for (const name of document.querySelectorAll("#review-list tbody tr .rv-name")) {
+    data.items.add(new File([], name.textContent.trim()));
+  }
+  input.files = data.files;
+  input.dispatchEvent(new Event("change"));
+})()`);
+await ev(`document.querySelector("#review-copy-open").click()`);
+check("copy scope contains shown videos", await ev(`document.querySelector("#review-copy-panel").innerText.includes("Copy all ${videoCount} shown files")`));
+await ev(`document.querySelector("#review-export-open").click()`);
+check("export includes shown scope and drops hidden selection", await ev(`document.querySelector("#review-export-panel").innerText.includes("Shown files (${videoCount})") && !document.querySelector('#review-export-panel [value="selected"]')`));
+await ev(`document.querySelector("#review-export-open").click(); document.querySelector('[data-action="clear-filters"]').click()`);
+check("clear restores all media types", (await summary()) === s0 && await ev(`document.querySelector('[data-action="media-type"][value="all"]').checked`));
+
 // Filter to one species via its facet checkbox.
 await ev(`[...document.querySelectorAll("#review-filters .rv-check")].find(l => l.textContent.includes("Red fox")).querySelector("input").click()`);
 await sleep(300);

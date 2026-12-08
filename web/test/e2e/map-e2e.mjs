@@ -38,9 +38,11 @@ const tableNames = () => ev(`[...document.querySelectorAll("#species-table-wrap 
 
 // 天地图's key answers only caracal.hinature.cn: give its requests that referrer, as the live site would.
 let asLive = true;
+// When not, the refusal is given here, as 天地图 words it (403): left to 天地图, some of its
+// eight servers answered a local address anyway on some runs, and the map stayed.
 ws.on("message", (m) => { const d = JSON.parse(m); if (d.method !== "Fetch.requestPaused") return;
-  const extra = asLive ? { Referer: "https://caracal.hinature.cn/" } : {};
-  const headers = Object.entries({ ...d.params.request.headers, ...extra }).map(([name, value]) => ({ name, value }));
+  if (!asLive) { send("Fetch.fulfillRequest", { requestId: d.params.requestId, responseCode: 403 }); return; }
+  const headers = Object.entries({ ...d.params.request.headers, Referer: "https://caracal.hinature.cn/" }).map(([name, value]) => ({ name, value }));
   send("Fetch.continueRequest", { requestId: d.params.requestId, headers }); });
 // On the live site itself 天地图 answers as it is: no referrer to add, and no refusal to fall back from.
 const LIVE = page.startsWith("https://caracal.hinature.cn");

@@ -19,11 +19,17 @@ scatter, an hour-of-day heatmap, and a deployments inventory, and it can export
 a `trap_info` template.
 
 The **Review** tab (`/#review`) is for a Serval `tags.csv`: filter its files by
-species, individual, rating, deployment, folder and date, correct ratings,
+media type (photo or video), species, individual, rating, deployment, folder and date, correct ratings,
 species and individuals, and export a table that `serval xmp write` applies to
 the XMP files. A changed file is exported with all of its rows, and an edit
 `xmp write` cannot express (removing a file's last species) is refused. Edits
-are kept in the browser until exported.
+are kept in the browser until exported or explicitly applied via Waxbill.
+You can import a maze_taglist or digiKam species list as suggestions while
+labelling. Replacing a species keeps its associated individuals and can be undone.
+
+When a Serval table contains damaged files or missing timestamps, the import
+summary lists the affected paths. Files with missing or malformed timestamps
+remain available in Media. Time-based charts use the rows with valid times.
 
 Link the folder that holds the table's photos and videos to see them in a
 thumbnail grid and a viewer. Any folder above them works: the table's paths are
@@ -39,9 +45,11 @@ It is built in Rust with [`polars`](https://pola.rs) and
 - **Offline** — the `caracal` binary serves the identical bundle from a
   local server.
 
-In both cases the CSV never leaves the browser: the server only ever ships the
-static assets, and all computation happens client-side in WebAssembly. This
-keeps deployment GPS coordinates on your machine.
+The analysis runs locally. If you open a table from Waxbill, its local bridge
+also supplies the media while Waxbill is open. On a write-enabled session,
+**Apply to files in Waxbill** sends the edited rows back to that same computer.
+Waxbill previews the changes and asks for confirmation before Serval updates
+the XMP sidecars.
 
 ## Screenshot
 

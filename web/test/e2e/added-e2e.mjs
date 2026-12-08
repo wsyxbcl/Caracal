@@ -34,6 +34,25 @@ const text = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textCo
 const shown = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return !!e && e.getClientRects().length > 0; })()`);
 const click = (sel) => ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
 const importAs = async (button, file) => { await click(button); await setFile("#info-file", file); await sleep(1500); };
+// Hold only the file read. The real CSV parser, matching and commit run when released.
+async function pendingImport(kind, filename) {
+    await ev(`(async () => {
+        const { importFile } = await import("./js/species-info.js");
+        window.heldImports ??= {};
+        const held = window.heldImports[${JSON.stringify(filename)}] = {};
+        held.done = importFile(${JSON.stringify(kind)}, {
+            name: ${JSON.stringify(filename)},
+            arrayBuffer: () => new Promise((resolve, reject) => {
+                held.finish = (csv) => csv === null ? reject(new Error("read failed")) : resolve(new TextEncoder().encode(csv).buffer);
+            }),
+        });
+    })()`);
+    return (csv) => ev(`(async () => {
+        const held = window.heldImports[${JSON.stringify(filename)}];
+        held.finish(${JSON.stringify(csv)});
+        await held.done;
+    })()`);
+}
 const tableNames = () => ev(`[...document.querySelectorAll("#species-table-wrap tbody tr")].map((r) => r.cells[0].textContent.trim())`);
 
 await send("Page.navigate", { url: page + "?o=" + Date.now() }); await sleep(1500);
@@ -58,17 +77,42 @@ check("A: D1 takes the imported place", (await info("D1")).latitude === 35, JSON
 check("A: Fox left out", (await left()) === "Fox" && (await rows()) === "Hare", `${await left()} · ${await rows()}`);
 await click("#header-reload"); await sleep(3000);
 check("Reload keeps them", (await info("D1")).latitude === 35 && (await left()) === "Fox", `${JSON.stringify(await info("D1"))} · ${await left()}`);
+const depCsv = readFileSync(here("depA.csv"), "utf8");
+const fromA = await pendingImport("deployments", "from-A.csv");
+const unreadableA = await pendingImport("species", "unreadable-A.csv");
 await setFile("#csv-upload", here("tblB.csv")); await sleep(3000);
 check("B is open", (await name()) === "tblB.csv", await name());
 check("B: its own D1", (await info("D1")).latitude === 40 && (await info("D1")).camera_days === 50, JSON.stringify(await info("D1")));
 check("B: nothing left out, Fox counts", (await left()) === "" && (await rows()) === "Fox,Hare" && !(await ev(`!document.getElementById("species-excluded").hidden`)), `${await left()} · ${await rows()}`);
 check("B: the card says nothing was added", await ev(`document.getElementById("info-dep-clear").hidden && document.getElementById("info-tax-clear").hidden`));
+await fromA(depCsv);
+check("A's late coordinates and effort cannot overwrite B's D1", (await info("D1")).latitude === 40 && (await info("D1")).camera_days === 50);
+await importAs("#info-dep-import", here("depA.csv"));
+const bResult = await text("#info-result");
+await unreadableA(null);
+check("A's late read error preserves B's import message", bResult.includes("depA.csv") && (await text("#info-result")) === bResult);
+const beforeClear = await pendingImport("deployments", "before-clear.csv");
+await click("#info-dep-clear");
+await beforeClear(depCsv);
+check("clear cancels an unfinished deployment import", (await info("D1")).latitude === 40 && (await text("#info-result")) === "");
 await openA();
 check("A opened again starts afresh", (await info("D1")).latitude === 30 && (await left()) === "", `${JSON.stringify(await info("D1"))} · ${await left()}`);
 // A table that fails to open leaves what was added to the open one.
 await importAs("#info-dep-import", here("depA.csv"));
 await setFile("#csv-upload", here("nonsense.csv")); await sleep(2500);
 check("a failed open keeps A's added info", (await name()) === "tblA.csv" && (await info("D1")).latitude === 35, `${await name()} · ${JSON.stringify(await info("D1"))}`);
+const beforeMediaOpen = await pendingImport("species", "before-media.csv");
+await ev(`import("./js/modes.js").then(m => m.setMode("review"))`);
+// The source name updates before parsing. Wait for the Media render itself.
+await ev(`window.mediaRendered = new Promise(resolve => {
+    const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+    observer.observe(document.querySelector("#review-summary"), {childList: true});
+}); void 0`);
+await setFile("#csv-upload", here("tblB.csv"));
+await ev(`window.mediaRendered`);
+const priorMessage = await text("#info-result");
+await beforeMediaOpen(null);
+check("opening B in Media invalidates A's pending import", (await name()) === "tblB.csv" && (await text("#info-result")) === priorMessage);
 check("no exceptions", errs.length === 0, errs.join(" | "));
 console.log(failed ? `${failed} FAILED` : "all passed");
 ws.close(); await fetch(`http://127.0.0.1:9223/json/close/${tab.id}`);

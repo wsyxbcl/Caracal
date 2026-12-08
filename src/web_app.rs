@@ -12,6 +12,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// with what the page loads.
 const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/index.html", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
+    ("/favicon.png", "image/png", include_bytes!("../web/favicon.png")),
     ("/css/app.css", "text/css; charset=utf-8", include_bytes!("../web/css/app.css")),
     ("/js/app.js", JS, include_bytes!("../web/js/app.js")),
     ("/js/base-maps.js", JS, include_bytes!("../web/js/base-maps.js")),
@@ -24,6 +25,7 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/js/section-nav.js", JS, include_bytes!("../web/js/section-nav.js")),
     ("/js/review.js", JS, include_bytes!("../web/js/review.js")),
     ("/js/review-bench.js", JS, include_bytes!("../web/js/review-bench.js")),
+    ("/js/review-writeback.js", JS, include_bytes!("../web/js/review-writeback.js")),
     ("/js/review-copy.js", JS, include_bytes!("../web/js/review-copy.js")),
     ("/js/review-grid.js", JS, include_bytes!("../web/js/review-grid.js")),
     ("/js/sheet.js", JS, include_bytes!("../web/js/sheet.js")),
@@ -73,25 +75,32 @@ pub fn serve(bind: SocketAddr, open_browser: bool) -> Result<()> {
         }
     }
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                if let Err(error) = handle_connection(stream) {
-                    // Browsers open several parallel/speculative connections and
-                    // close the ones they don't use; writing to those fails with
-                    // a broken pipe / reset. That is expected, not an error.
-                    if !is_benign_disconnect(&error) {
-                        eprintln!("request handling error: {error:#}");
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("incoming connection error: {error}");
-            }
-        }
-    }
-
+    serve_connections(listener.incoming());
     Ok(())
+}
+
+// Accept at most four simultaneous connections. A speculative browser connection
+// may wait for headers while another worker serves the page or its WASM.
+fn serve_connections(connections: impl Iterator<Item = std::io::Result<TcpStream>> + Send) {
+    let connections = std::sync::Mutex::new(connections);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let next = connections.lock().unwrap().next();
+                match next {
+                    Some(Ok(stream)) => {
+                        if let Err(error) = handle_connection(stream) {
+                            if !is_benign_disconnect(&error) {
+                                eprintln!("request handling error: {error:#}");
+                            }
+                        }
+                    }
+                    Some(Err(error)) => eprintln!("incoming connection error: {error}"),
+                    None => break,
+                }
+            });
+        }
+    });
 }
 
 /// A client closing its connection before we finish writing is normal browser
@@ -103,12 +112,15 @@ fn is_benign_disconnect(error: &anyhow::Error) -> bool {
             matches!(
                 io.kind(),
                 ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                    | ErrorKind::TimedOut | ErrorKind::WouldBlock
             )
         })
     })
 }
 
 fn handle_connection(mut stream: TcpStream) -> Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(15)))?;
     let mut request_line = String::new();
     {
         let mut reader = BufReader::new(&mut stream);
@@ -249,6 +261,24 @@ impl<'a> Response<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_connection_allows_another_request() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || serve_connections(listener.incoming().take(2)));
+        let idle = TcpStream::connect(address).unwrap();
+        let mut active = TcpStream::connect(address).unwrap();
+        active.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        active.write_all(b"GET /favicon.png HTTP/1.0\r\n\r\n").unwrap();
+        let mut response = Vec::new();
+        active.read_to_end(&mut response).unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+        assert!(response.ends_with(include_bytes!("../web/favicon.png")));
+        drop(idle);
+        worker.join().unwrap();
+    }
 
     /// Every file the page loads must be embedded, or the offline build breaks
     /// while the hosted one works. Scans `src`/`href` in index.html and the
