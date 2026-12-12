@@ -18,6 +18,7 @@ import {
     applySpeciesInfoText,
     excludeSpecies,
     excludedSpecies,
+    gridReferenceLatitude,
     initSpeciesInfo,
 } from "./species-info.js";
 import { csvCell, escAttr, escHtml } from "./util.js";
@@ -70,6 +71,12 @@ export function applySpeciesText() {
     set("species-activity-copy", t("species", "activity_copy"));
     set("species-map-title", t("species", "map_title"));
     set("species-map-copy", t("species", "map_copy"));
+    set("rai-scale-label", t("species", "map_scale"));
+    for (const option of raiScale.options) {
+        option.textContent = option.value === "point"
+            ? t("species", "map_point")
+            : t("species", "map_km", { n: option.value });
+    }
     set("summary-title", t("summary", "title"));
     set("summary-copy", t("summary", "copy"));
     applySpeciesInfoText();
@@ -432,6 +439,7 @@ function renderChips(
 }
 
 function wireSpeciesControls() {
+    raiScale.addEventListener("change", () => drawRaiCells(false));
     spEl.project.addEventListener("change", () => {
         speciesState.project = spEl.project.value;
         loadProjectFilters();
@@ -869,12 +877,13 @@ document.getElementById("activity-compared").addEventListener("click", (event) =
 });
 
 // ---- RAI map (Leaflet) ---------------------------------------------
+const raiScale = document.getElementById("rai-scale");
 let speciesMap = null,
     speciesMapLayer = null,
     raiLegendCtl = null,
     baseMap = null, // id of the base map shown (see base-maps.js)
     baseNote = "", // why the base map shown is not the one chosen
-    raiCells = []; // the cells drawn last, in WGS-84
+    raiPoints = []; // scoped deployments in WGS-84, reused on scale changes
 
 function renderSpeciesMap() {
     const sec = document.getElementById("species-map-section");
@@ -891,6 +900,8 @@ function renderSpeciesMap() {
     }
     sec.classList.remove("hidden");
     const mapEl = document.getElementById("species-map");
+    document.getElementById("rai-controls").hidden = !speciesState.hasEvents || !available || !selectedSpecies;
+    raiPoints = [];
     if (!speciesState.hasEvents) {
         document.getElementById("species-map-title").textContent = t("species", "map_title");
         mapEl.hidden = true;
@@ -904,7 +915,6 @@ function renderSpeciesMap() {
     mapEl.hidden = !available || !selectedSpecies;
     setMapNote(!available ? t("species", "map_no_coords") : !selectedSpecies ? t("species", "select_prompt") : "");
     if (!available || !selectedSpecies) {
-        raiCells = [];
         speciesMapLayer?.remove();
         raiLegendCtl?.remove();
         return;
@@ -973,7 +983,10 @@ function renderSpeciesMap() {
                 selectedSpecies,
             ),
         );
-    } catch (e) {
+    } catch (error) {
+        speciesMapLayer?.remove();
+        raiLegendCtl?.remove();
+        showError(error.message || String(error));
         return;
     }
     // A deployment without a place, or without the days it worked, can't
@@ -984,7 +997,7 @@ function renderSpeciesMap() {
             n: points.length - usable.length,
             total: points.length,
         }));
-    raiCells = gridRai(usable, 5);
+    raiPoints = usable;
     drawRaiCells(true);
 }
 
@@ -1002,30 +1015,43 @@ function showMapNote() {
 // The cells on the base map shown (shifted to GCJ-02 on AMap); `fit` frames
 // them, as for a new species, but not when only the base map changed.
 function drawRaiCells(fit) {
-    const cells = raiCells;
+    if (!speciesMap) return;
+    const byPoint = raiScale.value === "point";
+    const cells = byPoint ? raiPoints : gridRai(raiPoints, Number(raiScale.value));
     if (speciesMapLayer) speciesMapLayer.remove();
     speciesMapLayer = L.layerGroup().addTo(speciesMap);
-    const maxRai = Math.max(1e-6, ...cells.map((c) => c.rai));
+    if (!cells.length) {
+        raiLegendCtl?.remove();
+        return;
+    }
+    const maxRai = cells.reduce((max, c) => Math.max(max, rai(c)), 0);
     const bounds = [];
     for (const c of cells) {
-        const corners = [onBaseMap(baseMap, c.lat0, c.lon0), onBaseMap(baseMap, c.lat1, c.lon1)];
-        L.rectangle(
-            corners,
-            {
-                color: "#5a5a5a",
-                weight: 0.5,
-                fillColor: raiColor(c.rai / maxRai),
-                fillOpacity: 0.7,
-            },
-        )
-            .bindTooltip(
-                `RAI <b>${c.rai.toFixed(1)}</b><br>${c.events} events · ${c.camera_days.toFixed(0)} cam-days`,
-                { sticky: true },
-            )
+        const value = rai(c);
+        const style = {
+            color: "#5a5a5a",
+            weight: byPoint ? 1 : 0.5,
+            fillColor: raiColor(maxRai ? value / maxRai : 0),
+            fillOpacity: byPoint ? 0.9 : 0.7,
+        };
+        let layer;
+        let detail;
+        if (byPoint) {
+            const point = onBaseMap(baseMap, c.lat, c.lon);
+            layer = L.circleMarker(point, { ...style, radius: 6 });
+            bounds.push(point);
+            detail = t("species", "map_site", { name: escHtml(c.deployment) });
+        } else {
+            const corners = [onBaseMap(baseMap, c.lat0, c.lon0), onBaseMap(baseMap, c.lat1, c.lon1)];
+            layer = L.rectangle(corners, style);
+            bounds.push(...corners);
+            detail = t("species", "map_detected", { hits: c.hits, total: c.total });
+        }
+        const effort = t("species", "map_effort", { events: c.events, days: Number(c.camera_days.toFixed(2)) });
+        layer.bindTooltip(`RAI <b>${value.toFixed(1)}</b><br>${effort}<br>${detail}`, { sticky: true })
             .addTo(speciesMapLayer);
-        bounds.push(...corners);
     }
-    if (fit && bounds.length)
+    if (fit)
         speciesMap.fitBounds(bounds, {
             padding: [24, 24],
             maxZoom: 12,
@@ -1037,10 +1063,8 @@ function drawRaiCells(fit) {
 // latitude so cells align) and compute RAI = events/camera_days*100.
 function gridRai(points, km) {
     if (!points.length) return [];
-    const meanLat =
-        points.reduce((s, p) => s + p.lat, 0) / points.length;
     const dLat = km / 111;
-    const dLon = km / (111 * Math.cos((meanLat * Math.PI) / 180));
+    const dLon = km / (111 * Math.cos((gridReferenceLatitude * Math.PI) / 180));
     const cells = new Map();
     for (const p of points) {
         const gi = Math.floor(p.lat / dLat),
@@ -1055,19 +1079,21 @@ function gridRai(points, km) {
                 lon1: (gj + 1) * dLon,
                 events: 0,
                 camera_days: 0,
+                total: 0,
+                hits: 0,
             };
             cells.set(key, c);
         }
+        c.total++;
+        if (p.events > 0) c.hits++;
         c.events += p.events || 0;
         c.camera_days += p.camera_days || 0;
     }
-    return [...cells.values()].map((c) => ({
-        ...c,
-        rai:
-            c.camera_days > 0
-                ? (c.events / c.camera_days) * 100
-                : 0,
-    }));
+    return [...cells.values()];
+}
+
+function rai(point) {
+    return point.events / point.camera_days * 100;
 }
 
 // YlGn-style scale (0..1) matching the reference "observations per 100 trap nights".
@@ -1092,7 +1118,7 @@ function drawRaiLegend(maxRai) {
     raiLegendCtl.onAdd = () => {
         const div = L.DomUtil.create("div", "rai-legend");
         div.innerHTML =
-            `<div>RAI (events per 100 cam-days)</div>` +
+            `<div>${t("species", "map_legend")}</div>` +
             `<span class="bar" style="background:linear-gradient(to right, ${raiColor(0)}, ${raiColor(0.5)}, ${raiColor(1)})"></span>` +
             `<span class="ends"><span>0</span><span>${maxRai.toFixed(1)}</span></span>`;
         return div;

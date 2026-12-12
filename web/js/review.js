@@ -751,27 +751,33 @@ async function linkFolder(handle) {
     const label = [handle.name, ...prefix].join("/");
     if (mine !== linking) return;
     const t1 = performance.now();
-    let missing;
-    try {
-        ({ missing } = await media.check(paths));
-    } catch (error) {
-        if (mine !== linking) return;
-        throw error;
-    }
-    if (mine !== linking) return;
     mediaReport = {
         kind: "linked",
-        ms: { align: Math.round(t1 - t0), check: Math.round(performance.now() - t1) },
         name: label,
         total: paths.length,
-        found: paths.length - missing.length,
-        missing,
+        found: null,
+        missing: [],
         ambiguous: 0,
         shaky: aligned.hits < aligned.probes ? aligned : null,
         tied: aligned.tiedWith ? { n: aligned.tiedWith.length, path: label } : null,
     };
-    if (mediaReport.found) media.rememberFolder(handle);
+    // Queue the visible thumbnails before the worker enumerates directories.
     afterLink();
+    let missing;
+    try {
+        ({ missing } = await media.check(paths));
+    } catch {
+        if (mine !== linking) return;
+        mediaReport.checkFailed = true;
+        renderMediaStatus();
+        return;
+    }
+    if (mine !== linking) return;
+    mediaReport.found = paths.length - missing.length;
+    mediaReport.missing = missing;
+    mediaReport.ms = { align: Math.round(t1 - t0), check: Math.round(performance.now() - t1) };
+    if (mediaReport.found) media.rememberFolder(handle);
+    renderMediaStatus();
 }
 
 function linkUpload(files, label) {
@@ -909,6 +915,11 @@ function renderMediaStatus() {
     }
     if (r.kind !== "linked") {
         el.mediaStatus.textContent = t("review", `media_${r.kind}`, r);
+        return;
+    }
+    if (!r.remote && r.found === null) {
+        el.mediaStatus.textContent = t("review", r.checkFailed ? "media_unchecked" : "media_checking", r);
+        el.mediaStatus.title = "";
         return;
     }
     let text = r.remote

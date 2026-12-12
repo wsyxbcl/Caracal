@@ -136,6 +136,60 @@ try {
     await choose("#time-collection", "untimed");
     await checkEmptyScope();
     console.log("ok   untimed collection replaces the previous collection's charts and inventory");
+    await upload([
+        "path,deployment,datetime,species,event_id,latitude,longitude,camera_days",
+        "A/a.jpg,A,2025-01-01,Fox,1,34.123,102.123,10",
+        "A/b.jpg,A,2025-01-01,Fox,1,34.123,102.123,10",
+        "B/c.jpg,B,2025-01-01,Hare,2,34.124,102.123,30",
+        "C/d.jpg,C,2025-01-01,Fox,3,39,104,20",
+    ].join("\n"), "rai.csv");
+    await until('document.querySelector("#overview-frame svg")');
+    await evaluate(`(() => {
+        const rectangle = L.rectangle;
+        window.cells = [];
+        L.rectangle = (...args) => {
+            const cell = rectangle(...args);
+            cells.push(cell);
+            return cell;
+        };
+    })()`);
+    await click("#mode-species");
+    await until('document.querySelector("#species-table-wrap tr[data-species=Fox]")');
+    await click("#species-table-wrap tr[data-species=Fox]");
+    await until("cells.length >= 2");
+    assert.equal(await evaluate('document.querySelector("#rai-scale")?.value'), "5");
+    const bounds = 'cells.find(c => c.getBounds().contains([34.123,102.123]))';
+    const initial = await evaluate(bounds + '.getBounds().toBBoxString()');
+    const tip = await evaluate(bounds + '.getTooltip().getContent()');
+    assert.match(tip, /2\.5\b/);
+    assert.match(tip, /40 cam-days/);
+    assert.match(tip, /1 of 2/);
+    console.log("ok   default RAI pools camera days including zero detections and counts distinct events");
+    await evaluate('window.raiMap = cells[0]._map; cells.length = 0');
+    await click("#species-deployments .chip");
+    await until("!raiMap._animatingZoom");
+    await until('cells.length > 0');
+    assert.equal(await evaluate(bounds + '.getBounds().toBBoxString()'), initial);
+    console.log("ok   deployment filtering keeps the grid fixed");
+    await click("#species-deployments .chip");
+    await until("!raiMap._animatingZoom");
+    await evaluate('void raiMap.setView([34,102], 9, {animate:false})');
+    for (const km of [1,2,3,4,5]) {
+        await evaluate("cells.length = 0");
+        await choose("#rai-scale", String(km));
+        const height = await evaluate('cells[0].getBounds().getNorth() - cells[0].getBounds().getSouth()');
+        assert.ok(Math.abs(height * 111 - km) < 0.01);
+    }
+    await choose("#rai-scale", "point");
+    assert.equal(await evaluate('Object.values(raiMap._layers).filter(l => l instanceof L.CircleMarker).length'), 3);
+    assert.equal(await evaluate('raiMap.getZoom()'), 9);
+    assert.ok(await evaluate('raiMap.getCenter().distanceTo([34,102]) < 100'));
+    await choose("#lang-select", "zh");
+    await until('document.querySelector(".rai-legend")?.textContent.includes("相机")');
+    assert.match(await evaluate('Object.values(raiMap._layers).find(l => l instanceof L.CircleMarker).getTooltip().getContent()'), /位点/);
+    await choose("#lang-select", "en");
+    console.log("ok   point and kilometre scales keep the view and translate the legend and tooltip");
+    await click("#mode-time");
     const badRows = Array.from({ length: 501 }, (_, i) => `A/file${i}.jpg,A,,Fox`);
     const large = ["path,deployment,datetime,species", "A/valid.jpg,A,2025-01-01,Fox", ...badRows].join("\n");
     for (const mode of ["time", "review"]) {

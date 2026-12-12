@@ -512,11 +512,21 @@
                     </div>
 
                     <div class="panel hidden" id="species-map-section">
-                        <h2 id="species-map-title">RAI map (5 km grid)</h2>
-                        <p id="species-map-copy">
-                            Relative Abundance Index = events ÷ camera working
-                            days × 100, summed into 5 km cells.
-                        </p>
+                        <div class="panel-head">
+                            <h2 id="species-map-title">RAI map</h2>
+                            <div id="rai-controls" hidden>
+                                <label for="rai-scale" id="rai-scale-label">Spatial scale</label>
+                                <select id="rai-scale">
+                                    <option value="point">By deployment</option>
+                                    <option value="1">1 km</option>
+                                    <option value="2">2 km</option>
+                                    <option value="3">3 km</option>
+                                    <option value="4">4 km</option>
+                                    <option value="5" selected>5 km</option>
+                                </select>
+                            </div>
+                        </div>
+                        <p id="species-map-copy">RAI = independent events ÷ active camera days × 100.</p>
                         <div id="species-map"></div>
                         <p class="map-note" id="species-map-note" aria-live="polite"></p>
                     </div>

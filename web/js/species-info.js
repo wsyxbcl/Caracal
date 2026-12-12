@@ -145,9 +145,17 @@ export function initSpeciesInfo(changed, mapCounts = false) {
     el.card.open = mapCounts && gaps.total > 0 && gaps.usable === 0;
 }
 
+// Use the full table, including imported coordinates, so scope filters cannot
+// move a deployment across the grid by changing the longitude scale.
+export let gridReferenceLatitude = 0;
+
+function mergedDeployments() {
+    return own.deployments.map((row) => merged(row, added.deployments.get(row.deployment), DEPLOYMENT_COLUMNS));
+}
+
 /// How many deployments the map has to leave out, for its note.
 export function deploymentGaps() {
-    const rows = own.deployments.map((d) => deploymentInfo(d.deployment));
+    const rows = mergedDeployments();
     return {
         total: rows.length,
         coords: rows.filter((d) => present(d.latitude) && present(d.longitude)).length,
@@ -157,13 +165,17 @@ export function deploymentGaps() {
 }
 
 function renderStatus() {
-    const deps = own.deployments.map((d) => deploymentInfo(d.deployment));
+    const deps = mergedDeployments();
+    const located = deps.filter((d) => present(d.latitude) && present(d.longitude));
+    gridReferenceLatitude = located.length
+        ? located.reduce((sum, d) => sum + Number(d.latitude), 0) / located.length
+        : 0;
     const species = own.species.map((row) => speciesInfo(row));
     const depRow = document.getElementById("info-deployments");
     depRow.hidden = !deps.length;
     el.depStatus.textContent = t("info", "dep_status", {
         n: deps.length,
-        coords: deps.filter((d) => present(d.latitude) && present(d.longitude)).length,
+        coords: located.length,
         days: deps.filter((d) => present(d.camera_days)).length,
     });
     const excluded = excludedSpecies().length;

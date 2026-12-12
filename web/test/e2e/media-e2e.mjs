@@ -90,8 +90,21 @@ check("unlinked status explains", (await status()).startsWith("No media folder l
 await shot("01-unlinked");
 
 // ---- File System Access path --------------------------------------------------
-await ev(`window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("data")`);
+// Hold the full-folder check so even a fast disk must show thumbnails first.
+await ev(`(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("data");
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+        if (message.kind !== "check") return post.call(this, message, ...args);
+        Worker.prototype.postMessage = post;
+        window.finishCheck = () => post.call(this, message, ...args);
+    };
+})()`);
 await ev(`document.querySelector("#review-media-link").click()`);
+await until("typeof window.finishCheck === 'function'");
+const early = await until(`document.querySelector("#review-grid .rv-thumb img")?.naturalWidth > 0`, 4000);
+check("folder thumbnails precede the full check", early && (await status()).includes("Checking"));
+await ev("window.finishCheck()");
 await until(`document.querySelector("#review-media-status").textContent.startsWith("Media from")`);
 const st = await status();
 check("folder linked, found and missing counted", st.includes("122 of 126 files found") && st.includes("4 not found"), st);

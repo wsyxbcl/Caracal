@@ -1516,6 +1516,17 @@ tr:hover .link-button.species-exclude,
     color: var(--ink);
 }
 
+#rai-controls:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#rai-scale {
+    padding: 5px 8px;
+    font-size: 0.875rem;
+}
+
 #species-map {
     height: 480px;
     border: 1px solid var(--line);

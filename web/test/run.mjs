@@ -55,7 +55,7 @@ const P = () => state.page;
 const Q = () => state.page.replace(/\/$/, "");
 const B = () => state.bridge;
 const SUITES = [
-    ["quality", "quality-e2e.mjs", [], () => [P()], 10],
+    ["quality", "quality-e2e.mjs", [], () => [P()], 13],
     ["opener", "opener-e2e.mjs", ["bridge-table.csv"], () => [P()], 32],
     ["fail", "fail-e2e.mjs", ["bridge-table.csv"], () => [P()], 19],
     ["link", "link-e2e.mjs", [], () => [Q(), e2e("taxon.csv")], 14],
@@ -74,7 +74,7 @@ const SUITES = [
     ["subset", "subset-e2e.mjs", ["media"], () => [Q(), e2e("subset.csv")], 2],
     ["level", "level-e2e.mjs", ["table", "media"], () => [Q(), config.table], 5],
     ["review", "review-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "review")], 31],
-    ["media", "media-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "media")], 35],
+    ["media", "media-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "media")], 36],
     // These two read the folder `media` leaves in the browser's private storage: keep them after it.
     ["recall", "recall-e2e.mjs", ["table", "media"], () => [Q(), config.table], 24],
     ["copy-folder", "copy-folder-e2e.mjs", ["table", "media"], () => [Q(), config.table], 4],
