@@ -213,7 +213,7 @@
                                 >or drop it anywhere on this page</span
                             >
                         </div>
-                        <p class="reload-note hidden" id="link-note"></p>
+                        <p class="reload-note hidden" id="link-note" role="status"></p>
                     </div>
                     <p class="reload-note hidden" id="reload-note"></p>
                     <div class="error" id="error"></div>
@@ -225,7 +225,7 @@
                             <label for="time-project" id="time-project-label">Project</label>
                             <select id="time-project"></select>
                         </div>
-                        <div class="control" style="min-width: 260px">
+                        <div class="control control-wide">
                             <label for="time-collection" id="time-collection-label">Collection</label>
                             <select id="time-collection"></select>
                         </div>
@@ -243,9 +243,8 @@
                     </p>
                     <div class="toolbar hidden" id="controls-panel">
                         <div
-                            class="control hidden"
+                            class="control control-wide hidden"
                             id="path-level-control"
-                            style="min-width: 260px"
                         >
                             <label for="path-level-select" id="path-level-label"
                                 >Deployment path level</label
@@ -280,8 +279,8 @@
                             vertical axis. Still images are nudged slightly
                             up-left and videos down-right for readability.
                         </p>
-                        <div class="toolbar">
-                            <div class="control" style="min-width: 260px">
+                        <div class="toolbar chart-options">
+                            <div class="control control-wide">
                                 <label
                                     for="deployment-select"
                                     id="deployment-select-label"
@@ -490,12 +489,12 @@
                             species (all deployments combined); each event
                             counted once, at its first detection.
                         </p>
-                        <div class="toolbar activity-tools" id="activity-tools" hidden>
+                        <div class="toolbar chart-options" id="activity-tools" hidden>
                             <div class="control">
                                 <label id="activity-view-label">View</label>
                                 <div class="segmented" id="activity-view">
-                                    <button type="button" class="secondary" data-view="strip" aria-pressed="true">Strip</button>
-                                    <button type="button" class="secondary" data-view="bars" aria-pressed="false">Bars</button>
+                                    <button type="button" class="secondary" data-view="strip" aria-pressed="false">Strip</button>
+                                    <button type="button" class="secondary" data-view="bars" aria-pressed="true">Bars</button>
                                     <button type="button" class="secondary" data-view="clock" aria-pressed="false">24-hour clock</button>
                                 </div>
                             </div>
@@ -512,9 +511,10 @@
                     </div>
 
                     <div class="panel hidden" id="species-map-section">
-                        <div class="panel-head">
-                            <h2 id="species-map-title">RAI map</h2>
-                            <div id="rai-controls" hidden>
+                        <h2 id="species-map-title">RAI map</h2>
+                        <p id="species-map-copy">RAI = independent events ÷ active camera days × 100.</p>
+                        <div class="toolbar chart-options" id="rai-controls" hidden>
+                            <div class="control">
                                 <label for="rai-scale" id="rai-scale-label">Spatial scale</label>
                                 <select id="rai-scale">
                                     <option value="point">By deployment</option>
@@ -525,8 +525,11 @@
                                     <option value="5" selected>5 km</option>
                                 </select>
                             </div>
+                            <div class="control">
+                                <label for="base-map" id="base-map-label">Base map</label>
+                                <select id="base-map"></select>
+                            </div>
                         </div>
-                        <p id="species-map-copy">RAI = independent events ÷ active camera days × 100.</p>
                         <div id="species-map"></div>
                         <p class="map-note" id="species-map-note" aria-live="polite"></p>
                     </div>
@@ -554,7 +557,7 @@
                                         <option value="name"></option>
                                     </select>
                                 </label>
-                                <div class="rv-views" role="group" id="review-views">
+                                <div class="segmented" role="group" id="review-views">
                                     <button type="button" class="secondary" data-view="grid"></button>
                                     <button type="button" class="secondary" data-view="table"></button>
                                 </div>

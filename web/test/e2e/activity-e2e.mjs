@@ -37,7 +37,7 @@ const importAs = async (button, file) => { await click(button); await setFile("#
 const tableNames = () => ev(`[...document.querySelectorAll("#species-table-wrap tbody tr")].map((r) => r.cells[0].textContent.trim())`);
 
 await send("Page.navigate", { url: page + "?o=" + Date.now() }); await sleep(800);
-await ev(`localStorage.setItem("serval_charton.lang", "en")`);
+await ev(`localStorage.setItem("serval_charton.lang", "en"); localStorage.setItem("caracal.theme", "light")`);
 await send("Page.navigate", { url: page + "?o=" + Date.now() }); await sleep(2500);
 await setFile("#csv-upload", here("events.csv")); await sleep(6000);
 await click("#mode-species"); await sleep(1500);
@@ -50,10 +50,15 @@ check("no tools before a species is picked", !(await shown("#activity-tools")));
 await pick("Snow leopard 雪豹");
 check("tools appear with a species", await shown("#activity-tools"));
 let info = await svgInfo();
-check("strip by default", info && (await ev(`document.querySelector('#activity-view [aria-pressed="true"]').dataset.view`)) === "strip", JSON.stringify(info?.vb));
-await view("bars");
-info = await svgInfo();
-check("bars: 24 bars, wide", info.bars === 24 && info.vb === "0 0 1160 320", JSON.stringify([info.bars, info.vb]));
+check("bars by default", info.bars === 24 && info.vb === "0 0 1160 320");
+await view("strip");
+check("strip legend fits the chart", await ev(`(() => {
+    const svg = document.querySelector("#species-activity-frame svg");
+    const bounds = svg.getBoundingClientRect();
+    const legend = svg.querySelector('rect[fill^="url("]');
+    return !!legend && legend.getBoundingClientRect().bottom <= bounds.bottom &&
+        [...svg.querySelectorAll("text")].every(t => t.getBoundingClientRect().bottom <= bounds.bottom + 1);
+})()`));
 await view("clock");
 info = await svgInfo();
 check("clock: 24 bars, square, every hour labelled", info.bars === 24 && info.vb === "0 0 560 560" && ["00", "06", "12", "18", "23"].every((h) => info.texts.includes(h)), JSON.stringify([info.bars, info.vb]));

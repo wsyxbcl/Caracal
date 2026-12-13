@@ -71,6 +71,7 @@ export function applySpeciesText() {
     set("species-activity-copy", t("species", "activity_copy"));
     set("species-map-title", t("species", "map_title"));
     set("species-map-copy", t("species", "map_copy"));
+    set("base-map-label", t("species", "base_map"));
     set("rai-scale-label", t("species", "map_scale"));
     for (const option of raiScale.options) {
         option.textContent = option.value === "point"
@@ -457,7 +458,7 @@ function wireSpeciesControls() {
     spEl.tableExport.addEventListener("click", exportSpeciesCsv);
 }
 
-export function renderSpecies() {
+export function renderSpecies({ fitMap = true } = {}) {
     if (spEl.section.classList.contains("hidden") || !state.explorer)
         return;
     const project = speciesState.project;
@@ -515,7 +516,7 @@ export function renderSpecies() {
     renderExcluded();
     renderSummary(project, collections, deployments);
     renderSpeciesActivity(); // keep the per-species insights in sync with filters
-    renderSpeciesMap();
+    renderSpeciesMap(fitMap);
 }
 
 function renderSpeciesTable() {
@@ -777,7 +778,7 @@ function selectSpeciesRow(name) {
 // In-page per-species insight: activity by hour for the selected species, as
 // a strip, bars or a 24-hour clock; with species to compare, each one's share
 // of its events by hour as lines.
-const activity = { view: "strip", compare: [] };
+const activity = { view: "bars", compare: [] };
 const MAX_COMPARED = 5;
 
 function renderSpeciesActivity() {
@@ -885,7 +886,7 @@ let speciesMap = null,
     baseNote = "", // why the base map shown is not the one chosen
     raiPoints = []; // scoped deployments in WGS-84, reused on scale changes
 
-function renderSpeciesMap() {
+function renderSpeciesMap(fit = true) {
     const sec = document.getElementById("species-map-section");
     const available =
         state.explorer &&
@@ -924,16 +925,18 @@ function renderSpeciesMap() {
             scrollWheelZoom: true,
         });
         // A choice of base maps; the cells move with one in other coordinates.
-        const layers = Object.fromEntries(BASE_MAPS.map((b) => [b.name, b.layer()]));
-        baseMap = preferredBaseMap(currentLang);
-        layers[BASE_MAPS.find((b) => b.id === baseMap).name].addTo(speciesMap);
-        L.control.layers(layers, null, { position: "topright" }).addTo(speciesMap);
-        // Leaflet says "baselayerchange" for any base map added, so the
-        // fallback below marks its own change, which is not the reader's.
-        let fallingBack = false;
-        speciesMap.on("baselayerchange", (event) => {
-            if (fallingBack) return;
-            baseMap = BASE_MAPS.find((b) => b.name === event.name).id;
+        const choice = document.getElementById("base-map");
+        const layers = new Map(BASE_MAPS.map(b => [b.id, b.layer()]));
+        choice.replaceChildren(...BASE_MAPS.map(b => new Option(b.name, b.id)));
+        function switchBase(id) {
+            if (baseMap) speciesMap.removeLayer(layers.get(baseMap));
+            baseMap = choice.value = id;
+            mapEl.dataset.mapStyle = BASE_MAPS.find(b => b.id === id).style ?? "street";
+            layers.get(id).addTo(speciesMap);
+        }
+        switchBase(preferredBaseMap(currentLang));
+        choice.addEventListener("change", () => {
+            switchBase(choice.value);
             rememberBaseMap(baseMap);
             baseNote = "";
             drawRaiCells(false);
@@ -947,16 +950,12 @@ function renderSpeciesMap() {
         const refused = new Set();
         const service = (id) => id.split("-")[0];
         for (const b of BASE_MAPS)
-            whenRefused(layers[b.name], () => {
+            whenRefused(layers.get(b.id), () => {
                 for (const n of BASE_MAPS) if (service(n.id) === service(b.id)) refused.add(n.id);
                 if (baseMap !== b.id) return;
                 const next = BASE_MAPS.find((n) => !refused.has(n.id));
                 if (!next) return;
-                fallingBack = true;
-                speciesMap.removeLayer(layers[b.name]);
-                layers[next.name].addTo(speciesMap);
-                fallingBack = false;
-                baseMap = next.id;
+                switchBase(next.id);
                 baseNote = t("species", "map_fallback", { from: b.name, to: next.name });
                 drawRaiCells(false);
                 showMapNote();
@@ -998,7 +997,7 @@ function renderSpeciesMap() {
             total: points.length,
         }));
     raiPoints = usable;
-    drawRaiCells(true);
+    drawRaiCells(fit);
 }
 
 // The map's note: what it says about the table, then why its base map is
@@ -1032,7 +1031,7 @@ function drawRaiCells(fit) {
             color: "#5a5a5a",
             weight: byPoint ? 1 : 0.5,
             fillColor: raiColor(maxRai ? value / maxRai : 0),
-            fillOpacity: byPoint ? 0.9 : 0.7,
+            fillOpacity: value === 0 ? 1 : byPoint ? 0.9 : 0.7,
         };
         let layer;
         let detail;
@@ -1096,11 +1095,11 @@ function rai(point) {
     return point.events / point.camera_days * 100;
 }
 
-// YlGn-style scale (0..1) matching the reference "observations per 100 trap nights".
+// Both the map and legend use white at zero, even in dark mode.
 function raiColor(t) {
     t = Math.max(0, Math.min(1, t));
     const stops = [
-        [255, 255, 229],
+        [255, 255, 255],
         [120, 198, 121],
         [0, 90, 50],
     ];
@@ -1117,10 +1116,11 @@ function drawRaiLegend(maxRai) {
     raiLegendCtl = L.control({ position: "bottomright" });
     raiLegendCtl.onAdd = () => {
         const div = L.DomUtil.create("div", "rai-legend");
-        div.innerHTML =
-            `<div>${t("species", "map_legend")}</div>` +
-            `<span class="bar" style="background:linear-gradient(to right, ${raiColor(0)}, ${raiColor(0.5)}, ${raiColor(1)})"></span>` +
-            `<span class="ends"><span>0</span><span>${maxRai.toFixed(1)}</span></span>`;
+        const fill = maxRai > 0
+            ? `linear-gradient(to right, ${raiColor(0)}, ${raiColor(0.5)}, ${raiColor(1)})`
+            : raiColor(0);
+        div.innerHTML = `<div>RAI</div><span class="bar" style="background:${fill}"></span>
+            <span class="ends"><span>0</span>${maxRai > 0 ? `<span>${maxRai.toFixed(1)}</span>` : ""}</span>`;
         return div;
     };
     raiLegendCtl.addTo(speciesMap);

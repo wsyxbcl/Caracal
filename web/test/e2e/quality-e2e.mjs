@@ -185,10 +185,41 @@ try {
     assert.equal(await evaluate('raiMap.getZoom()'), 9);
     assert.ok(await evaluate('raiMap.getCenter().distanceTo([34,102]) < 100'));
     await choose("#lang-select", "zh");
-    await until('document.querySelector(".rai-legend")?.textContent.includes("相机")');
+    await until('document.querySelector("#base-map-label")?.textContent === "底图"');
+    assert.equal(await evaluate('document.querySelector(".rai-legend > div").textContent'), "RAI");
+    assert.match(await evaluate('document.querySelector(".rai-legend .bar").style.background'), /rgb\(255, 255, 255\)/);
+    assert.ok(await evaluate('Object.values(raiMap._layers).some(l => l instanceof L.CircleMarker && l.options.fillColor === "rgb(255,255,255)" && l.options.fillOpacity === 1)'));
     assert.match(await evaluate('Object.values(raiMap._layers).find(l => l instanceof L.CircleMarker).getTooltip().getContent()'), /位点/);
     await choose("#lang-select", "en");
-    console.log("ok   point and kilometre scales keep the view and translate the legend and tooltip");
+    console.log("ok   point and kilometre scales keep the view, zero is white and the legend reads RAI");
+    const priorTheme = await evaluate("document.documentElement.dataset.theme");
+    const priorMap = await evaluate('document.querySelector("#base-map").value');
+    for (const mode of ["light", "dark"]) {
+        if (await evaluate('document.documentElement.dataset.theme') !== mode) await click("#theme-toggle");
+        assert.ok(await evaluate(`(() => {
+            const root = getComputedStyle(document.documentElement);
+            const ink = root.getPropertyValue("--ink").trim(), card = root.getPropertyValue("--card").trim();
+            const sample = document.createElement("div");
+            sample.style.color = ink;
+            sample.style.backgroundColor = card;
+            document.body.append(sample);
+            const reference = getComputedStyle(sample);
+            const ok = ["#base-map", "#rai-scale", ".rai-legend", ".leaflet-control-zoom-in"].every(selector => {
+                const style = getComputedStyle(document.querySelector(selector));
+                return style.color === reference.color && style.backgroundColor === reference.backgroundColor;
+            });
+            sample.remove();
+            return ok;
+        })()`));
+        assert.equal(await evaluate('getComputedStyle(document.querySelector("#species-map .leaflet-overlay-pane")).filter'), "none");
+    }
+    await choose("#base-map", "amap");
+    assert.match(await evaluate('getComputedStyle(document.querySelector("#species-map .leaflet-tile-pane")).filter'), /invert/);
+    await choose("#base-map", "tianditu-img");
+    assert.equal(await evaluate('getComputedStyle(document.querySelector("#species-map .leaflet-tile-pane")).filter'), "none");
+    await choose("#base-map", priorMap);
+    if (priorTheme !== "dark") await click("#theme-toggle");
+    console.log("ok   map controls follow both themes and the dark filter excludes imagery and RAI");
     await click("#mode-time");
     const badRows = Array.from({ length: 501 }, (_, i) => `A/file${i}.jpg,A,,Fox`);
     const large = ["path,deployment,datetime,species", "A/valid.jpg,A,2025-01-01,Fox", ...badRows].join("\n");

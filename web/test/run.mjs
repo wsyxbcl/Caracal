@@ -55,7 +55,7 @@ const P = () => state.page;
 const Q = () => state.page.replace(/\/$/, "");
 const B = () => state.bridge;
 const SUITES = [
-    ["quality", "quality-e2e.mjs", [], () => [P()], 13],
+    ["quality", "quality-e2e.mjs", [], () => [P()], 14],
     ["opener", "opener-e2e.mjs", ["bridge-table.csv"], () => [P()], 32],
     ["fail", "fail-e2e.mjs", ["bridge-table.csv"], () => [P()], 19],
     ["link", "link-e2e.mjs", [], () => [Q(), e2e("taxon.csv")], 14],
@@ -84,7 +84,7 @@ const SUITES = [
     ["highlight", "highlight-e2e.mjs", ["bridge"], () => [P(), B()], 11],
     ["mfilter", "mfilter-e2e.mjs", ["bridge"], () => [P(), B()], 13],
     ["nav", "nav-e2e.mjs", ["bridge"], () => [P(), B()], 17],
-    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 5],
+    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 8],
     ["save", "save-e2e.mjs", ["bridge"], () => [P(), B(), join(OUT, "save")], 11],
     ["select", "select-e2e.mjs", ["bridge"], () => [P(), B()], 10],
     ["viewer-side", "viewer-side-e2e.mjs", ["bridge"], () => [P(), B()], 5],
@@ -98,7 +98,7 @@ const UNITS = [
     ["side-tables", "side-tables-test.mjs", ["trapInfo", "trapInfo2", "taglist"], () => [], 11],
     ["side", "side-test.mjs", ["asTags", "trapInfo", "taglistOld"], () => [], 11],
 ].map(([name, file, needs, argv, expect]) => ({ name, file, needs, argv, expect, cwd: UNIT }));
-UNITS.push({ name: "writeback", file: "writeback.mjs", needs: [], argv: () => [], expect: 1, cwd: HERE });
+UNITS.push({ name: "writeback", file: "writeback.mjs", needs: [], argv: () => [], expect: 3, cwd: HERE });
 UNITS.push({ name: "folder-alignment", file: "folder-alignment.mjs", needs: [], argv: () => [], expect: 15, cwd: HERE });
 
 const state = { page: option("--base"), bridge: null, children: [], bridgeFailure: "" };

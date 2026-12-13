@@ -56,24 +56,29 @@ const openSpecies = async (lang, clear) => {
   await ev(`[...document.querySelectorAll("#species-table-wrap tbody tr")].find((r) => r.dataset.species.startsWith("Snow leopard")).click()`); await sleep(4000);
 };
 const tiles = () => ev(`(() => { const t = [...document.querySelectorAll("#species-map img.leaflet-tile-loaded")].map((i) => new URL(i.src).hostname); return { tianditu: t.filter((h) => h.includes("tianditu")).length, amap: t.filter((h) => h.includes("autonavi")).length, osm: t.filter((h) => h.includes("openstreetmap")).length }; })()`);
-const choice = () => ev(`[...document.querySelectorAll("#species-map .leaflet-control-layers-base input")].map((i, n) => i.checked ? i.nextElementSibling.textContent.trim() : null).filter(Boolean)[0]`);
+const choice = () => ev('document.querySelector("#base-map").selectedOptions[0].textContent');
+const pick = (name) => ev(`(() => {
+  const select = document.querySelector("#base-map");
+  select.value = [...select.options].find(o => o.textContent === ${JSON.stringify(name)}).value;
+  select.dispatchEvent(new Event("change"));
+})()`);
 const firstCell = () => ev(`document.querySelector("#species-map path.leaflet-interactive")?.getAttribute("d")`);
 const center = () => ev(`(() => { const p = document.querySelector("#species-map .leaflet-map-pane").style.transform; return p; })()`);
 
 await openSpecies("zh", true);
 check("zh: 天地图 by default", (await choice()) === "天地图 Tianditu", await choice());
 check("  its tiles load (as from the live site)", (await tiles()).tianditu > 0, JSON.stringify(await tiles()));
-check("  five base maps to choose from", (await ev(`[...document.querySelectorAll("#species-map .leaflet-control-layers-base label")].map((l) => l.textContent.trim()).join(" / ")`)) === "天地图 Tianditu / 天地图影像 Tianditu imagery / 天地图地形 Tianditu terrain / 高德 AMap / OpenStreetMap", await ev(`[...document.querySelectorAll("#species-map .leaflet-control-layers-base label")].map((l) => l.textContent.trim()).join(" / ")`));
+check("  five base maps to choose from", (await ev(`[...document.querySelectorAll("#base-map option")].map((l) => l.textContent.trim()).join(" / ")`)) === "天地图 Tianditu / 天地图影像 Tianditu imagery / 天地图地形 Tianditu terrain / 高德 AMap / OpenStreetMap", await ev(`[...document.querySelectorAll("#base-map option")].map((l) => l.textContent.trim()).join(" / ")`));
 check("  the cells are drawn", (await ev(`document.querySelectorAll("#species-map path.leaflet-interactive").length`)) > 0);
 const before = { cell: await firstCell(), pane: await center() };
-await ev(`[...document.querySelectorAll("#species-map .leaflet-control-layers-base label")].find((l) => l.textContent.includes("高德")).querySelector("input").click()`); await sleep(3000);
+await pick("高德 AMap"); await sleep(3000);
 check("switch to 高德: its tiles load", (await tiles()).amap > 0, JSON.stringify(await tiles()));
 check("  the cells move (GCJ-02)", (await firstCell()) !== before.cell, `${before.cell?.slice(0, 40)} → ${(await firstCell())?.slice(0, 40)}`);
 check("  the view stays", (await center()) === before.pane, `${before.pane} → ${await center()}`);
 check("  remembered", (await ev(`localStorage.getItem("caracal.baseMap")`)) === "amap");
 await openSpecies("zh", false);
 check("next visit opens 高德", (await choice()) === "高德 AMap", await choice());
-const pick = (name) => ev(`[...document.querySelectorAll("#species-map .leaflet-control-layers-base label")].find((l) => l.textContent.trim() === ${JSON.stringify(name)}).querySelector("input").click()`);
+
 const imgs = () => ev(`[...document.querySelectorAll("#species-map img.leaflet-tile-loaded")].map((i) => (i.src.match(/LAYER=(\\w+)/) || [])[1]).filter(Boolean).reduce((m, l) => ({ ...m, [l]: (m[l] || 0) + 1 }), {})`);
 const cellBefore = await firstCell();
 await pick("天地图影像 Tianditu imagery"); await sleep(3500);

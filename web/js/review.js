@@ -7,7 +7,7 @@ import initReview, { ReviewSession, vocabulary_json } from "../pkg-review/caraca
 import { clearError, showError } from "./errors.js";
 import { currentLang, t } from "./i18n.js";
 import * as media from "./media.js";
-import { renderWriteback } from "./review-writeback.js";
+import { invalidateWriteback, renderWriteback } from "./review-writeback.js";
 import { VirtualGrid } from "./review-grid.js";
 import { escAttr, escHtml } from "./util.js";
 
@@ -262,6 +262,7 @@ function readSaved() {
 }
 
 function save() {
+    invalidateWriteback(table);
     try {
         if (session.edit_count()) {
             localStorage.setItem(storageKey(), session.edits_json());

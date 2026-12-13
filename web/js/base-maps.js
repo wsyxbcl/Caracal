@@ -29,9 +29,9 @@ const tianditu = (map, labels, maxNativeZoom = 18) =>
 
 export const BASE_MAPS = [
     { id: "tianditu", name: "天地图 Tianditu", gcj02: false, layer: () => tianditu("vec", "cva") },
-    { id: "tianditu-img", name: "天地图影像 Tianditu imagery", gcj02: false, layer: () => tianditu("img", "cia") },
+    { id: "tianditu-img", style: "imagery", name: "天地图影像 Tianditu imagery", gcj02: false, layer: () => tianditu("img", "cia") },
     // Its shading has detail to zoom 13; 14 is 13 enlarged, 15 on is blank.
-    { id: "tianditu-ter", name: "天地图地形 Tianditu terrain", gcj02: false, layer: () => tianditu("ter", "cta", 13) },
+    { id: "tianditu-ter", style: "terrain", name: "天地图地形 Tianditu terrain", gcj02: false, layer: () => tianditu("ter", "cta", 13) },
     {
         id: "amap",
         name: "高德 AMap",

@@ -58,7 +58,7 @@ const I18N = {
                 "No deployment column found. Deployments were derived from the path (e.g. {sample}). Pick the level that names the deployment.",
             overview_title: "Overview heatmap",
             overview_copy:
-                "Compare deployments over time. Click a row to focus that deployment in the detail chart.",
+                "Click a row to see deployment details.",
             overview_placeholder:
                 "Upload a CSV to render the Overview heatmap.",
             detail_title: "Deployment detail",
@@ -68,7 +68,7 @@ const I18N = {
                 "Upload a CSV to render the Deployment detail.",
             hour_title: "Hour-of-day heatmap",
             hour_copy:
-                "Compare active hours across deployments. Click a row to focus that deployment in the detail chart on the left.",
+                "Click a row to see deployment details.",
             hour_placeholder:
                 "Upload a CSV to render the Hour-of-day heatmap.",
             inventory_title: "Deployment inventory",
@@ -89,6 +89,8 @@ const I18N = {
                 "This browser re-opens the file picker on Reload (no one-click reload from disk).",
             link_table: "Open “{name}”, from {folder}.",
             link_table_name: "Open “{name}”.",
+            link_bridge_table: "Connected to Waxbill. Reading “{name}”… Keep Waxbill open.",
+            link_bridge_parsing: "Parsing “{name}”…",
             link_bridge_reading:
                 "Reading “{name}” from Waxbill on this computer… If the browser asks whether this site may reach devices on your local network, allow it.",
             link_bridge_failed:
@@ -125,7 +127,7 @@ const I18N = {
             zoom_level:
                 'Zoom <strong data-role="zoom-label">100%</strong>.',
             zoom_hint:
-                'Zoom <strong data-role="zoom-label">100%</strong>. Use Shift + wheel to zoom, then Shift + drag or middle-drag to pan.',
+                'Zoom <strong data-role="zoom-label">100%</strong>. Shift + scroll to zoom, Shift + drag to pan.',
             overview_title: "Overview heatmap",
             overview_subtitle:
                 "Compare deployments over time. Click a row to focus that deployment.",
@@ -134,7 +136,7 @@ const I18N = {
                 "Images are nudged up-left and videos down-right.",
             hour_title: "Hour-of-day heatmap",
             hour_subtitle:
-                "Compare active hours across deployments. Click a row to focus that deployment in the detail chart on the left.",
+                "Click a row to see deployment details.",
         },
         dynamic: {
             detail_copy_selected:
@@ -179,13 +181,13 @@ const I18N = {
             col_captures: "Independent captures",
             activity_title: "Activity by hour",
             activity_copy:
-                "Independent events by hour of day for the selected species (all deployments combined); each event counted once, at its first detection.",
+                "Each event counts once, in the hour it was first detected.",
             map_title: "RAI map",
             map_copy: "RAI = independent events ÷ active camera days × 100.",
             map_scale: "Spatial scale",
             map_point: "By deployment",
             map_km: "{n} km",
-            map_legend: "Events per 100 camera days",
+            base_map: "Base map",
             map_effort: "{events} events · {days} cam-days",
             map_detected: "Detected at {hits} of {total} deployments",
             map_site: "Deployment {name}",
@@ -202,7 +204,7 @@ const I18N = {
             compare_with: "Compare with",
             compare_add: "Add a species…",
             compare_remove: "Stop comparing {species}",
-            compare_copy: "Each line is one species' events by hour, as a share of all its events, so a rare species compares with a common one.",
+            compare_copy: "Hourly share of each species’ independent events.",
             ms_all: "All",
             all_data: "All data",
             ms_selected: "{n} selected",
@@ -228,7 +230,7 @@ const I18N = {
         info: {
             title: "Deployments and taxonomy",
             toggle: "Import or export",
-            copy: "The RAI map needs each deployment's coordinates and camera working days; the summary, the taxon filters and the scientific names need each species' taxonomy. Import them from a trap_info sheet, a Camtrap DP deployments.csv or a taglist. To add what is missing, export, fill it in and import it again. The table itself is not changed.",
+            copy: "Import trap_info or deployments.csv for coordinates and camera days, or a tag list for taxonomy. The original table stays unchanged.",
             deployments: "Deployments",
             species: "Species",
             dep_status: "{n} deployments · {coords} with coordinates · {days} with camera working days",
@@ -283,7 +285,7 @@ const I18N = {
         review: {
             mode: "Media",
             title: "Media",
-            copy: "See this table's photos and videos, filter them, and correct ratings, species and individuals. Export a table for serval xmp write to apply to the XMP files, or copy the files into one folder. Nothing leaves your browser.",
+            copy: "Use Export results to download a CSV or write XMP with Waxbill.",
             empty: "Open a tags.csv above to see its media.",
             summary: "{shown} of {total} files",
             changed: "{n} changed",
@@ -293,8 +295,8 @@ const I18N = {
             order_deployment: "Deployment, then time",
             order_name: "File name",
             undo: "Undo",
-            export_open: "Export table…",
-            export_lead: "Export a table with your edits, for serval xmp write to apply to the XMP files. Which files:",
+            export_open: "Export results…",
+            export_lead: "Which files should the CSV include?",
             export_changed: "Changed files ({n})",
             export_changed_hint: "serval xmp write then touches only these files.",
             export_selected: "Selected files ({n})",
@@ -476,7 +478,7 @@ const I18N = {
                 "未找到 deployment 列，已从路径推断位点。可通过“位点路径层级”修改。",
             overview_title: "位点时间总览",
             overview_copy:
-                "用于比较不同位点在时间上的分布。点击某一行可聚焦到下方明细图。",
+                "点击位点行查看明细。",
             overview_placeholder: "上传 CSV 后显示位点时间总览。",
             detail_title: "位点媒体明细图",
             detail_copy_base:
@@ -484,7 +486,7 @@ const I18N = {
             detail_placeholder: "上传 CSV 后显示位点媒体明细图。",
             hour_title: "时段热力图",
             hour_copy:
-                "用于比较不同位点的活跃时段。点击某一行可聚焦到左侧明细图。",
+                "点击位点行查看明细。",
             hour_placeholder: "上传 CSV 后显示时段热力图。",
             inventory_title: "位点信息表",
             inventory_copy: "位点信息表，可导出 trap_info 模板。",
@@ -502,6 +504,8 @@ const I18N = {
                 "本浏览器点击“重新加载”会再次打开文件选择框（不支持从磁盘一键重新加载）。",
             link_table: "请打开“{name}”，位于 {folder}。",
             link_table_name: "请打开“{name}”。",
+            link_bridge_table: "已连接 Waxbill，正在读取“{name}”… 请保持 Waxbill 运行。",
+            link_bridge_parsing: "正在解析“{name}”…",
             link_bridge_reading:
                 "正在从本机的 Waxbill 读取“{name}”……如果浏览器询问是否允许本网站访问本地网络设备，请选择允许。",
             link_bridge_failed: "无法从 Waxbill 读取表格：Waxbill 可能已关闭，或浏览器未获准访问本机。",
@@ -536,7 +540,7 @@ const I18N = {
             zoom_level:
                 '缩放 <strong data-role="zoom-label">100%</strong>。',
             zoom_hint:
-                '缩放 <strong data-role="zoom-label">100%</strong>。使用 Shift + 滚轮缩放，再用中键拖拽或 Shift + 拖拽进行平移。',
+                '缩放 <strong data-role="zoom-label">100%</strong>。Shift + 滚轮缩放，Shift + 拖动平移。',
             overview_title: "概览热力图",
             overview_subtitle:
                 "用于比较不同位点在时间上的分布。点击某一行可聚焦到该位点。",
@@ -545,7 +549,7 @@ const I18N = {
                 "图片会略微向左上偏移，视频会略微向右下偏移。",
             hour_title: "时段热力图",
             hour_subtitle:
-                "用于比较不同位点的活跃时段。点击某一行可聚焦到左侧明细图。",
+                "点击位点行查看明细。",
         },
         dynamic: {
             detail_copy_selected:
@@ -589,13 +593,13 @@ const I18N = {
             col_detections: "有效探测次数",
             col_captures: "独立捕获次数",
             activity_title: "每日活动节律",
-            activity_copy: "按独立捕获事件统计（以 30 分钟计算）",
+            activity_copy: "按独立事件首次检出的小时统计。",
             map_title: "RAI 分布图",
-            map_copy: "相对多度指数 = 独立事件数 ÷ 有效相机日 × 100。",
+            map_copy: "RAI = 独立事件数 ÷ 有效相机日 × 100。",
             map_scale: "空间尺度",
             map_point: "按位点",
             map_km: "{n} 公里",
-            map_legend: "每 100 个有效相机日的独立事件数",
+            base_map: "底图",
             map_effort: "{events} 次独立事件 · {days} 个有效相机日",
             map_detected: "{total} 个监测位点中有 {hits} 个检出",
             map_site: "位点 {name}",
@@ -612,7 +616,7 @@ const I18N = {
             compare_with: "对比物种",
             compare_add: "添加物种…",
             compare_remove: "不再对比{species}",
-            compare_copy: "每条线为一个物种各时段的独立事件占其全部事件的比例，数量悬殊的物种也可对比。",
+            compare_copy: "按小时显示各物种独立事件的占比。",
             ms_all: "全部",
             all_data: "全部数据",
             ms_selected: "已选 {n}",
@@ -637,7 +641,7 @@ const I18N = {
         info: {
             title: "位点与物种信息",
             toggle: "导入或导出",
-            copy: "RAI 分布图需要位点坐标和相机工作日；概况、分类筛选和学名需要物种分类。可从 trap_info、Camtrap DP 的 deployments.csv 或物种名录导入。缺少的信息可先导出，填好后再导入。不会修改表格本身。",
+            copy: "导入 trap_info 或 deployments.csv 补充位点坐标和工作日，导入物种名录补充分类信息。原表保持不变。",
             deployments: "位点",
             species: "物种",
             dep_status: "{n} 个位点 · {coords} 个有坐标 · {days} 个有相机工作日",
@@ -692,7 +696,7 @@ const I18N = {
         review: {
             mode: "查看媒体",
             title: "查看媒体",
-            copy: "查看表中的照片和视频，筛选并修改评分、物种和个体。可导出表格，由 serval xmp write 写入 XMP 文件，或把文件复制到一个文件夹。数据不会离开浏览器。",
+            copy: "在“导出结果”中下载 CSV，或通过 Waxbill 写入 XMP。",
             empty: "在上方打开 tags.csv 即可查看其中的媒体。",
             summary: "共 {total} 个文件，显示 {shown} 个",
             changed: "已修改 {n} 个",
@@ -702,8 +706,8 @@ const I18N = {
             order_deployment: "位点，再按时间",
             order_name: "文件名",
             undo: "撤销",
-            export_open: "导出表格…",
-            export_lead: "导出包含修改的表格，由 serval xmp write 写入 XMP 文件。导出哪些文件：",
+            export_open: "导出结果…",
+            export_lead: "选择要导出到 CSV 的文件",
             export_changed: "已修改的文件（{n} 个）",
             export_changed_hint: "这样 serval xmp write 只会改动这些文件。",
             export_selected: "选中的文件（{n} 个）",
@@ -770,7 +774,7 @@ const I18N = {
             copied: "已复制",
             filters: "筛选",
             clear_filters: "清除",
-            import_tags: "导入标注词表",
+            import_tags: "导入标签列表",
             tag_column: "标签列",
             imported_tags: "已添加 {n} 个候选标签。",
             rename_tag: "替换“{value}”",

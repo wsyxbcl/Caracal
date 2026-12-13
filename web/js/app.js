@@ -247,6 +247,7 @@ function updateSourceControls() {
         reloadNote.classList.remove("hidden");
     }
     linkNote.classList.toggle("hidden", !incoming.table);
+    linkNote.classList.toggle("is-loading", ["reading", "table", "parsing"].includes(incoming.bridge));
     if (incoming.table) linkNote.textContent = linkNoteText();
     const name = currentTable?.name || lastSourceLabel;
     currentSourceName.textContent = name;
@@ -761,7 +762,7 @@ document
             }
             try {
                 if (inSpeciesMode()) {
-                    renderSpecies();
+                    renderSpecies({ fitMap: false });
                 } else if (timeChartsRenderable()) {
                     await renderAll();
                 }
@@ -887,6 +888,8 @@ function splitTablePath(path) {
 
 function linkNoteText() {
     const { name, folder } = splitTablePath(incoming.table);
+    if (incoming.bridge === "parsing") return t("static", "link_bridge_parsing", { name });
+    if (incoming.bridge === "table") return t("static", "link_bridge_table", { name });
     if (incoming.bridge === "reading") return t("static", "link_bridge_reading", { name });
     const open = t("static", folder ? "link_table" : "link_table_name", { name, folder });
     return incoming.bridge === "failed" ? `${t("static", "link_bridge_failed")} ${open}` : open;
@@ -901,11 +904,17 @@ async function openFromBridge(base, hint, pathIndex = -1, options = {}) {
         return response;
     };
     let file;
-    let writeView;
+    let writeView, batchWriteback;
     try {
         const info = await (await ask("info")).json();
         if (info.bridge !== 1) throw new Error("not a Waxbill bridge");
+        batchWriteback = info.capabilities?.batchWriteback === true;
         const path = info.table || hint || "";
+        if (incoming.source === base) {
+            incoming.bridge = "table";
+            incoming.table ||= path;
+            updateSourceControls();
+        }
         const response = await ask("table");
         writeView = response.headers.get("X-Caracal-View");
         const bytes = await response.arrayBuffer();
@@ -921,7 +930,13 @@ async function openFromBridge(base, hint, pathIndex = -1, options = {}) {
         }
         return;
     }
-    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint, writeView }, pathIndex, options);
+    if (incoming.source === base) {
+        incoming.bridge = "parsing";
+        updateSourceControls();
+        // Yield before decoding large tables, including in background tabs.
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await loadTable(file, { kind: "bridge", label: file.name, base, path: hint, writeView, batchWriteback }, pathIndex, options);
 }
 
 // The link's table and source stay in the address while their table is open
@@ -966,7 +981,10 @@ initSectionNav();
 
 try {
     applyLanguage();
-    if (incoming.source) incoming.bridge = "reading";
+    if (incoming.source) {
+        incoming.bridge = "reading";
+        updateSourceControls();
+    }
     if (incoming.mode === "review") {
         spEl.switch.classList.remove("hidden");
         updateSourceControls();

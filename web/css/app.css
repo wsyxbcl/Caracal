@@ -8,7 +8,7 @@
     --accent: #b0542b;
     --accent-strong: #97481f;
     --accent-soft: rgba(176, 84, 43, 0.1);
-    --accent-soft2: var(--accent-soft2);
+    --accent-soft2: rgba(176, 84, 43, 0.16);
     --accent-border: rgba(176, 84, 43, 0.3);
     --on-accent: #ffffff;
     --shadow: 0 1px 2px rgba(31, 26, 20, 0.05);
@@ -23,6 +23,7 @@
 }
 
 :root[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #1a1a1d;
     --card: #202023;
     --line: #2c2c30;
@@ -39,7 +40,8 @@
 }
 
 :root[data-theme="dark"] .error {
-    color: #ee6666;
+    color: #ff9999;
+    background: #381f22;
     border-color: rgba(238, 102, 102, 0.3);
     background: rgba(238, 102, 102, 0.1);
 }
@@ -430,9 +432,28 @@ h2 {
 }
 
 .control {
-    min-width: 190px;
+    min-width: min(190px, 100%);
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
     display: grid;
     gap: 7px;
+}
+
+.control-wide {
+    min-width: min(260px, 100%);
+}
+
+.chart-options {
+    margin-bottom: 12px;
+}
+
+.chart-options .control > :is(select, .segmented) {
+    min-height: 40px;
+}
+
+@media (max-width: 32rem) {
+    .chart-options .control { width: 100%; }
+    .chart-options .segmented button { flex: 1 1 auto; padding-inline: 6px; }
 }
 
 label {
@@ -625,6 +646,13 @@ body:not(.has-table) .stack > :not(#section-upload, #current-source) {
     font-weight: 600;
 }
 
+#link-note.is-loading {
+    background: var(--accent-soft);
+    border-left: 3px solid var(--accent);
+    padding: 10px 14px;
+    color: inherit;
+    font-size: 1rem;
+}
 .reload-note {
     margin: 12px 0 0;
     max-width: 70ch;
@@ -776,12 +804,15 @@ button:disabled {
     cursor: not-allowed;
 }
 
-button:hover:not(:disabled) {
+button:where(:hover:not(:disabled)) {
     background: var(--accent-strong);
     border-color: var(--accent-strong);
 }
 
-button.secondary:hover:not(:disabled) {
+button.secondary:hover:not(:disabled),
+.tool-button:hover:not(:disabled),
+.chip:not(.is-on):hover,
+.activity-compared button:hover {
     background: var(--bg);
     border-color: var(--muted);
     color: var(--ink);
@@ -1157,7 +1188,7 @@ tbody tr:hover {
 }
 .chip.is-on {
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--accent);
 }
 .filter-hint {
@@ -1273,10 +1304,6 @@ tbody tr:hover {
     color: #b42318;
 }
 
-.segmented button:not(:first-child):not(:last-child) {
-    margin-left: -1px;
-}
-
 .activity-compared {
     display: flex;
     flex-wrap: wrap;
@@ -1297,10 +1324,6 @@ tbody tr:hover {
 .activity-compared button::after {
     content: " ×";
     color: var(--muted);
-}
-
-.activity-tools[hidden] {
-    display: none;
 }
 
 /* Quiet in every row; the row under the pointer shows it in the accent. */
@@ -1500,34 +1523,42 @@ tr:hover .link-button.species-exclude,
     font-style: italic;
     color: var(--muted);
 }
-/* The base-map switch: Leaflet's stylesheet points at a layers.png we do
-   not ship, so the same stacked-layers icon is drawn here. */
-#species-map .leaflet-control-layers-toggle {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23333' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16 9.5 5 9.5-5'/%3E%3C/svg%3E");
-    background-size: 22px 22px;
-}
-
-/* The page's form labels are small caps; the map's choices are names. */
-#species-map .leaflet-control-layers label {
-    text-transform: none;
-    letter-spacing: 0;
-    font-size: 0.85rem;
-    font-weight: 400;
+/* Theme map controls like the rest of the page. Only filter base tiles,
+   leaving the quantitative overlay, legend and satellite imagery intact. */
+#species-map .leaflet-bar a,
+#species-map .leaflet-control-attribution,
+#species-map .leaflet-tooltip {
+    background: var(--card);
     color: var(--ink);
+    border-color: var(--line-strong);
+    font-family: var(--font-sans);
 }
 
-#rai-controls:not([hidden]) {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+#species-map .leaflet-bar a:hover {
+    background: var(--bg);
+    color: var(--accent-strong);
 }
 
-#rai-scale {
-    padding: 5px 8px;
-    font-size: 0.875rem;
+#species-map .leaflet-bar a.leaflet-disabled {
+    color: var(--muted);
+}
+
+#species-map .leaflet-control-attribution a {
+    color: var(--accent-strong);
+}
+
+#species-map .leaflet-tooltip-left::before { border-left-color: var(--card); }
+#species-map .leaflet-tooltip-right::before { border-right-color: var(--card); }
+
+:root[data-theme="dark"] #species-map[data-map-style="street"] .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(1.15) saturate(.65);
+}
+:root[data-theme="dark"] #species-map[data-map-style="terrain"] .leaflet-tile-pane {
+    filter: brightness(.68);
 }
 
 #species-map {
+    background: var(--bg);
     height: 480px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
@@ -1546,6 +1577,7 @@ tr:hover .link-button.species-exclude,
     display: block;
     height: 10px;
     width: 130px;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
     border-radius: 3px;
     margin-bottom: 4px;
 }
@@ -1985,30 +2017,38 @@ tr:hover .link-button.species-exclude,
     color: var(--muted);
     font-size: 0.85rem;
 }
+.rv-writeback {
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--accent-border);
+}
+.rv-writeback details {
+    max-height: 12rem;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.rv-writeback summary { cursor: pointer; }
 .rv-copy-buttons {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     margin-top: 10px;
 }
-.rv-views,
 .segmented {
     display: inline-flex;
 }
-.rv-views button,
 .segmented button {
     border-radius: 0;
 }
-.rv-views button:first-child,
 .segmented button:first-child {
     border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
-.rv-views button:last-child,
 .segmented button:last-child {
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.segmented button + button {
     margin-left: -1px;
 }
-.rv-views button[aria-pressed="true"],
 .segmented button[aria-pressed="true"] {
     color: var(--accent);
     border-color: var(--accent);

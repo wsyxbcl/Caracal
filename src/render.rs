@@ -111,7 +111,10 @@ pub fn species_bar_svg(stats: &polars::prelude::DataFrame, metric: &str, theme: 
     let bars = {
         let chart = chart_from_table(&table)?
             .mark_bar()?
-            .configure_bar(|bar| bar.with_width(0.86).with_stroke("#33333322").with_stroke_width(0.4));
+            .configure_bar(|bar| {
+                let bar = bar.with_width(0.86).with_stroke("#33333322").with_stroke_width(0.4);
+                if has_class { bar } else { bar.with_color(single_series_color(theme)) }
+            });
         if has_class {
             chart.encode((x("species"), y("count").with_stack("stacked"), color("classCN")))?
         } else {
@@ -643,7 +646,7 @@ pub fn species_activity_web_svg(table: &DataFrame, theme: ChartTheme) -> Result<
         .mark_rect()?
         .encode((x("hour_label"), y("deployment"), color("event_count")))?
         .configure_rect(|rect| rect.with_stroke(palette.rect_stroke).with_stroke_width(0.4))
-        .with_size(1160, 138)
+        .with_size(1160, 220) // charton draws a fixed 150px colour scale plus title and ticks
         .with_x_label("Hour of day")
         .with_y_label("")
         .configure_theme(|_| {
@@ -671,10 +674,9 @@ pub fn species_activity_web_svg(table: &DataFrame, theme: ChartTheme) -> Result<
     Ok(force_zero_legend_stop(&svg, palette.blank_fill))
 }
 
-/// The colour of one species' activity bars: the dark end of the hour
-/// heatmap's palette, so the views read as one family.
+/// Shared colour for single-series bars in both species charts.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-fn activity_bar_color(theme: ChartTheme) -> &'static str {
+fn single_series_color(theme: ChartTheme) -> &'static str {
     match theme {
         ChartTheme::Light => "#2b8cbe",
         ChartTheme::Dark => "#4eb3d3",
@@ -697,7 +699,7 @@ pub fn species_activity_bars_svg(table: &DataFrame, theme: ChartTheme, clock: bo
         Series::new("hour".into(), hour).into(),
         Series::new("events".into(), events).into(),
     ])?;
-    let color = activity_bar_color(theme);
+    let color = single_series_color(theme);
     let chart = chart_from_table(&bars)?
         .mark_bar()?
         .configure_bar(|bar| bar.with_color(color).with_width(if clock { 0.96 } else { 0.86 }))

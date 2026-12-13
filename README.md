@@ -47,9 +47,16 @@ It is built in Rust with [`polars`](https://pola.rs) and
 
 The analysis runs locally. If you open a table from Waxbill, its local bridge
 also supplies the media while Waxbill is open. On a write-enabled session,
-**Apply to files in Waxbill** sends the edited rows back to that same computer.
-Waxbill previews the changes and asks for confirmation before Serval updates
-the XMP sidecars.
+choose **Export results → Write XMP** to send all pending edits to Waxbill.
+The selection, filters and CSV download scope do not limit this operation.
+Check the file and field counts before confirming the preview in Waxbill.
+
+Only the submitted fields are replaced. Species and individual edits replace
+the entire respective list for a file. Check for omitted labels if your table
+is a subset, and avoid concurrent edits in other software. A rating of zero
+removes the rating. Writing XMP leaves the original CSV unchanged. If a result
+is unverified, download a backup of your edits and reread the sidecars before
+deciding whether to submit again.
 
 ## Screenshot
 
