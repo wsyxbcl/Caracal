@@ -25,7 +25,22 @@ the XMP files. A changed file is exported with all of its rows, and an edit
 `xmp write` cannot express (removing a file's last species) is refused. Edits
 are kept in the browser until exported or explicitly applied via Waxbill.
 You can import a maze_taglist or digiKam species list as suggestions while
-labelling. Replacing a species keeps its associated individuals and can be undone.
+labelling. Select several files to add, replace or remove a species in one
+operation. Replacement keeps associated individuals. Undo rolls back the batch.
+
+The viewer saves a file's note when you apply it, move to another file or
+close the viewer. Notes stay in browser storage and in the CSV `description`
+column. Editing a note updates every row for that file. Waxbill receives only
+the supported XMP fields. Videos start on opening when the browser allows it.
+The viewer remembers the playback speed for the current table.
+
+Expand **Observation attributes** in the viewer to edit `count`, `sex`,
+`life_stage` and `behavior` on each species row. Count is the total for that row.
+Select all sexes and life stages present, then add behaviors in order of
+dominance. The CSV uses `|` between values, e.g. `adult|juvenile`. Multiple
+sex or stage values are a Caracal extension to Camtrap DP. Rows with the
+same species and individual remain separate. These fields stay local and
+export to CSV only. See the [annotation design](docs/media-annotation.md).
 
 When a Serval table contains damaged files or missing timestamps, the import
 summary lists the affected paths. Files with missing or malformed timestamps
@@ -47,7 +62,7 @@ It is built in Rust with [`polars`](https://pola.rs) and
 
 The analysis runs locally. If you open a table from Waxbill, its local bridge
 also supplies the media while Waxbill is open. On a write-enabled session,
-choose **Export results → Write XMP** to send all pending edits to Waxbill.
+choose **Export results → Write XMP** to send pending XMP changes to Waxbill.
 The selection, filters and CSV download scope do not limit this operation.
 Check the file and field counts before confirming the preview in Waxbill.
 
@@ -82,20 +97,22 @@ cargo run -- serve-wasm --bind 127.0.0.1:8787
 
 ## Build
 
+See the [release checklist](docs/releases.md) and [changelog](CHANGELOG.md).
+
 Rebuild the browser bundle (the charts, then the review model):
 
 ```bash
 cd web
-wasm-pack build --release --target web --out-dir pkg
+wasm-pack build --release --target web --out-dir pkg -- --locked
 cd ../review
-wasm-pack build --release --target web --out-dir ../web/pkg-review
+wasm-pack build --release --target web --out-dir ../web/pkg-review -- --locked
 ```
 
 Build the native binary:
 
 ```bash
 cd ..
-cargo build --release
+cargo build --release --locked
 ```
 
 The review model has its own tests, and a round-trip test against Serval that

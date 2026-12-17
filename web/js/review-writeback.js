@@ -171,7 +171,7 @@ export function renderWriteback(panel, table, session, lang) {
         let rejection;
         try {
             const files = Array.from(submitted.values(), r => r.index);
-            const csv = new TextDecoder().decode(session.export(JSON.stringify({ scope: "some", files })));
+            const csv = new TextDecoder().decode(session.export(JSON.stringify({ scope: "writeback", files })));
             const response = await fetch(new URL("apply", table.source.base), {
                 method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
                 headers: { "Content-Type": "application/json", "X-Caracal-View": table.source.writeView },

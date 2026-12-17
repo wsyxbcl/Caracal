@@ -1702,6 +1702,12 @@ tr:hover .link-button.species-exclude,
 .rv-dates input,
 .rv-add-input,
 .rv-add-species,
+.rv-batch-from,
+.rv-batch-op,
+.rv-observations select,
+.rv-observations input,
+.rv-description,
+.rv-speed,
 .rv-batch-species {
     font: inherit;
     padding: 6px 9px;
@@ -1794,6 +1800,36 @@ tr:hover .link-button.species-exclude,
     align-items: center;
     gap: 4px;
 }
+.rv-batch-from, .rv-batch-species { width: 11em; }
+.rv-observations summary { cursor: pointer; font-weight: 600; }
+.rv-observations fieldset {
+    border: 0;
+    padding: 0;
+    margin: 10px 0;
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    gap: 6px;
+    min-width: 0;
+}
+.rv-batch-error { flex-basis: 100%; white-space: pre-line; }
+.rv-edit-error:empty, .rv-batch-error:empty { display: none; }
+.rv-observations input[aria-invalid=true] { border-color: var(--accent-strong); }
+.rv-edit-error, .rv-batch-error, .rv-observations [role=alert] { color: var(--accent-strong); overflow-wrap: anywhere; }
+.rv-observations fieldset + fieldset { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 5px; }
+.rv-observations legend { font-weight: 600; padding-right: 6px; overflow-wrap: anywhere; margin-bottom: 6px; }
+.rv-life_stage { grid-column: 1 / -1; }
+.rv-toggles { display: flex; gap: 4px; flex-wrap: wrap; }
+.rv-toggles button { flex: 1 0 auto; max-width: 100%; padding: 5px; font: inherit; overflow-wrap: anywhere; }
+.rv-observations label, .rv-choices { display: grid; gap: 3px; min-width: 0; font-size: 0.83rem; }
+.rv-observations :is(input, select) { width: 100%; padding: 5px; }
+.rv-behaviors { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; font-size: 0.85rem; }
+.rv-behaviors button { padding: 4px 7px; overflow-wrap: anywhere; }
+.rv-behaviors select { width: auto; max-width: 100%; }
+.rv-viewer-name .tag[hidden] { display: none; }
+.rv-note-mark { color: var(--accent-strong); }
+.rv-description { width: 100%; resize: vertical; }
+.rv-note-actions button { padding: 5px 10px; }
+.rv-speed { justify-self: start; }
 .rv-batch-label {
     color: var(--muted);
     font-size: 0.85rem;
@@ -2049,6 +2085,7 @@ tr:hover .link-button.species-exclude,
 .segmented button + button {
     margin-left: -1px;
 }
+.rv-toggles button[aria-pressed="true"],
 .segmented button[aria-pressed="true"] {
     color: var(--accent);
     border-color: var(--accent);
@@ -2186,6 +2223,14 @@ tr:hover .link-button.species-exclude,
 }
 
 .rv-viewer {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: var(--ink);
     position: fixed;
     inset: 0;
     z-index: 100;

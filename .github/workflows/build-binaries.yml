@@ -28,6 +28,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check package, lockfile and browser versions
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/version.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/version.py
+          fi
+
       - name: Install Rust
         shell: bash
         run: |
@@ -61,11 +70,11 @@ jobs:
       - name: Build web/pkg
         shell: bash
         working-directory: web
-        run: wasm-pack build --release --target web --out-dir pkg
+        run: wasm-pack build --release --target web --out-dir pkg -- --locked
 
       - name: Build web/pkg-review
         working-directory: review
-        run: wasm-pack build --release --target web --out-dir ../web/pkg-review
+        run: wasm-pack build --release --target web --out-dir ../web/pkg-review -- --locked
 
       - name: Upload browser packages
         uses: actions/upload-artifact@v4
@@ -185,5 +194,9 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+            flags=()
+            if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
+              flags+=(--prerelease --latest=false)
+            fi
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${flags[@]}"
           fi

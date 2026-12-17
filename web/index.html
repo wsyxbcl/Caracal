@@ -574,6 +574,7 @@
                             <label><span id="review-tags-column-label"></span> <select id="review-tags-column"></select></label>
                             <button type="button" id="review-tags-apply"></button>
                         </div>
+                        <p class="rv-note" id="review-storage-warning" role="alert" hidden></p>
                         <p class="rv-note hidden" id="review-note"></p>
                         <div class="rv-layout">
                             <div class="rv-filters" id="review-filters"></div>
@@ -588,17 +589,17 @@
                             </div>
                         </div>
                     </div>
-                    <div class="rv-viewer hidden" id="review-viewer" role="dialog" aria-modal="true">
+                    <dialog class="rv-viewer hidden" id="review-viewer" aria-labelledby="rv-viewer-title">
                         <div class="rv-viewer-media" id="review-viewer-media"></div>
                         <div class="rv-viewer-side" id="review-viewer-side"></div>
-                    </div>
+                    </dialog>
                 </section>
             </div>
             <button class="to-top" id="to-top" type="button" hidden aria-label="Back to top">
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <footer class="site-footer">
-                <span id="intro-tech"></span>
+                <span id="intro-tech"></span> · <span id="app-version">v1.2.0-rc.2</span>
             </footer>
         </main>
 

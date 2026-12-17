@@ -801,7 +801,6 @@ langSelect.addEventListener("change", async () => {
 // Time and Species share the charting model. It is built when a table opens
 // in either of them, or on first entry if the table was opened in Review.
 async function enterAnalysis(id) {
-    reviewModule?.leave();
     setHash(linkHash(id));
     if (currentTable && analysisTable !== currentTable) {
         showMode("time");
@@ -976,6 +975,7 @@ registerMode("review", {
     tab: reviewTab,
     sections: ["section-review"],
     enter: enterReview,
+    leave: () => reviewModule?.leave(),
 });
 initSectionNav();
 

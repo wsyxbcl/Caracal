@@ -19,15 +19,27 @@ pub struct Pair {
     pub individual: String,
 }
 
+pub const ATTRIBUTES: [&str; 4] = ["count", "sex", "life_stage", "behavior"];
+
+/// Materialized only for the viewer and files with observation or label edits.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Observation {
+    pub source: Option<usize>,
+    pub pair: Pair,
+    pub values: [String; 4],
+}
+
 /// What the panel can change on a file.
 #[derive(Clone, Debug, Serialize)]
 pub struct Labels {
     pub pairs: Vec<Pair>,
-    /// Original and current pairs for observation rows after a species or individual changes in place.
+    /// None reads the original rows directly.
     #[serde(skip)]
-    pub sources: Option<Vec<(Pair, Pair)>>,
+    pub observations: Option<Vec<Observation>>,
     /// -1 (rejected) to 5; 0 is "no rating", None is an empty cell.
     pub rating: Option<i8>,
+    pub description: Option<Box<str>>,
+    pub description_conflict: bool,
 }
 
 impl Labels {
@@ -46,8 +58,9 @@ impl Labels {
             pairs.sort();
             pairs
         };
-        self.rating == other.rating && sorted(self) == sorted(other)
-            && self.sources.iter().flatten().all(|(original, current)| original == current)
+        self.description == other.description && self.description_conflict == other.description_conflict
+            && self.rating == other.rating && sorted(self) == sorted(other)
+            && self.observations == other.observations
     }
 }
 
@@ -108,6 +121,7 @@ pub struct Columns {
     pub species: Option<usize>,
     pub individual: Option<usize>,
     pub rating: Option<usize>,
+    pub description: Option<usize>,
     pub datetime: Option<usize>,
     pub deployment: Option<usize>,
     /// Per-observation columns: they belong to one species or individual, so a
@@ -129,9 +143,10 @@ impl Columns {
             species,
             individual: table.column("individual"),
             rating: table.column("rating"),
+            description: table.column("description"),
             datetime: table.column("datetime").or_else(|| table.column("datetime_original")),
             deployment: table.column("deployment"),
-            observation: ["count", "sex", "bodypart"]
+            observation: ["count", "sex", "bodypart", "life_stage", "behavior"]
                 .iter()
                 .filter_map(|name| table.column(name))
                 .collect(),
@@ -217,8 +232,8 @@ impl Records {
                     deployment: String::new(),
                     datetime: String::new(),
                     rows: Vec::new(),
-                    original: Labels { pairs: Vec::new(), sources: None, rating: None },
-                    current: Labels { pairs: Vec::new(), sources: None, rating: None },
+                    original: Labels { pairs: Vec::new(), observations: None, rating: None, description: None, description_conflict: false },
+                    current: Labels { pairs: Vec::new(), observations: None, rating: None, description: None, description_conflict: false },
                     is_changed: false,
                 });
                 all.len() - 1
@@ -232,6 +247,15 @@ impl Records {
             };
             if !record.original.pairs.contains(&pair) {
                 record.original.pairs.push(pair);
+            }
+            if let Some(value) = columns.description.and_then(|c| table.rows[row].cells.get(c))
+                && !value.trim().is_empty()
+            {
+                match record.original.description.as_deref() {
+                    None => record.original.description = Some(value.as_str().into()),
+                    Some(first) if first != value => record.original.description_conflict = true,
+                    _ => {}
+                }
             }
             if record.original.rating.is_none() {
                 record.original.rating = parse_rating(table.cell(row, columns.rating));
@@ -303,6 +327,20 @@ impl Records {
         }
 
         Ok(Records { table, columns, all, row_record, issues, deployment_source, orders: Default::default() })
+    }
+
+    pub fn original_observations(&self, record: &Record) -> Vec<Observation> {
+        let columns = ATTRIBUTES.map(|name| self.table.column(name));
+        record.rows.iter().filter_map(|&row| {
+            let species = self.table.cell(row, self.columns.species);
+            let individual = self.table.cell(row, self.columns.individual);
+            let pair = record.original.pairs.iter().find(|p| p.species == species && p.individual == individual)?;
+            Some(Observation {
+                source: Some(row),
+                pair: pair.clone(),
+                values: columns.map(|col| col.and_then(|c| self.table.rows[row].cells.get(c)).cloned().unwrap_or_default()),
+            })
+        }).collect()
     }
 
     pub fn changed_count(&self) -> usize {

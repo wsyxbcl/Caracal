@@ -43,6 +43,10 @@ struct RecordView<'a> {
     individuals: Vec<&'a str>,
     pairs: &'a [crate::records::Pair],
     rating: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    description_conflict: bool,
     changed: bool,
 }
 
@@ -105,6 +109,41 @@ impl ReviewSession {
         json(&labels)
     }
 
+    /// Return only affected files, or a bounded preview of conflicts.
+    pub fn removal_plan_json(&self, indices: &[u32], species: &str) -> String {
+        let mut files = Vec::new();
+        let mut blocked = Vec::new();
+        let mut count = 0;
+        for &i in indices {
+            let Some(r) = self.records.all.get(i as usize) else {
+                // Reject the whole batch if the selection is stale.
+                return json(&serde_json::json!({"files": [], "blocked": [], "count": 0}));
+            };
+            if let Some(reason) = r.current.removal_conflict(species) {
+                count += 1;
+                if blocked.len() < 5 {
+                    blocked.push((&r.media, reason));
+                }
+            } else if count == 0 && r.current.pairs.iter().any(|p| p.species == species) {
+                files.push(&r.media);
+            }
+        }
+        if count > 0 {
+            files.clear();
+        }
+        json(&serde_json::json!({ "files": files, "blocked": blocked, "count": count }))
+    }
+
+    pub fn observations_json(&self, index: usize) -> String {
+        let Some(record) = self.records.all.get(index) else {
+            return "[]".to_owned();
+        };
+        match &record.current.observations {
+            Some(rows) => json(rows),
+            None => json(&self.records.original_observations(record)),
+        }
+    }
+
     pub fn records_json(&self, indices: &[u32]) -> String {
         let views: Vec<RecordView> = indices
             .iter()
@@ -121,6 +160,8 @@ impl ReviewSession {
                 individuals: r.current.individuals(),
                 pairs: &r.current.pairs,
                 rating: r.current.rating,
+                description: r.current.description.as_deref(),
+                description_conflict: r.current.description_conflict,
                 changed: r.changed(),
             })
             .collect();

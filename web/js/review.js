@@ -89,6 +89,10 @@ let scrollReset = true; // the next grid draw starts at the top
 let prepared = new Map(); // grid position -> record, for the rows drawn
 let anchor = null; // record index a Shift range starts from (like `focus`)
 let viewing = null; // position in `shown` open in the viewer, or null
+let noteDraft = null;
+let videoSpeed = 1;
+let observationsOpen = false;
+let storageFailed = false;
 let viewerToken = 0; // a newer file in the viewer makes older loads stale
 const viewerUrls = new Map(); // media path -> object URL, the viewer's file and neighbours
 let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
@@ -155,6 +159,9 @@ export async function open(nextTable) {
         }
         buildMs = Math.round(performance.now() - t0);
         table = nextTable;
+        videoSpeed = 1;
+        observationsOpen = false;
+        storageFailed = false;
         tagRequest++;
         importedTags.clear();
         tagFields = [];
@@ -186,11 +193,7 @@ function build(edits, next = null) {
         }
         buildMs = Math.round(performance.now() - t0);
     }
-    if (viewing !== null) {
-        viewing = null;
-        el.viewer.classList.add("hidden");
-        document.documentElement.classList.remove("rv-viewer-open");
-    }
+    if (viewing !== null) dismissViewer();
     copying?.controller?.abort();
     copying = null;
     exporting = null;
@@ -210,8 +213,10 @@ function build(edits, next = null) {
     if (saved) {
         const dropped = session.replay_json(saved);
         const restored = session.edit_count();
-        if (dropped) note = { kind: "dropped", n: dropped };
-        else if (restored && !edits.length) note = { kind: "restored", n: restored };
+        if (dropped || (restored && !edits.length)) {
+            note = { kind: dropped ? "dropped" : "restored", n: dropped || restored,
+                checkXmp: table.source?.writeView && JSON.parse(saved).some(edit => !["description", "attribute"].includes(edit.op)) };
+        }
     }
     renderDatalists();
     refresh();
@@ -269,8 +274,9 @@ function save() {
         } else {
             localStorage.removeItem(storageKey());
         }
+        storageFailed = false;
     } catch {
-        /* storage may be unavailable; edits still work for this visit */
+        storageFailed = true;
     }
 }
 
@@ -317,7 +323,7 @@ function refresh() {
     render();
 }
 
-function render() {
+function render(keepViewer = false) {
     if (!session) return;
     el.empty.classList.add("hidden");
     el.body.classList.remove("hidden");
@@ -336,7 +342,10 @@ function render() {
     } else {
         renderList();
     }
-    if (viewing !== null) renderViewer();
+    if (viewing !== null) {
+        if (keepViewer) el.viewerSide.querySelector(".rv-viewer-name .tag").hidden = !viewerRecord().changed;
+        else renderViewer();
+    }
 }
 
 function renderSummary(counts) {
@@ -358,11 +367,19 @@ function renderSummary(counts) {
     }
     el.undo.disabled = !session.edit_count();
 
+    const warning = document.getElementById("review-storage-warning");
+    warning.hidden = !storageFailed;
+    warning.textContent = storageFailed ? t("review", "storage_failed") : "";
+    const viewerWarning = el.viewerSide.querySelector(".rv-storage-warning");
+    if (viewerWarning) {
+        viewerWarning.hidden = warning.hidden;
+        viewerWarning.textContent = warning.textContent;
+    }
     el.note.innerHTML = "";
     el.note.classList.toggle("hidden", !note);
     if (note) {
         el.note.append(t("review", note.kind, { n: fmt(note.n) }));
-        if ((note.kind === "restored" || note.kind === "dropped") && table.source?.writeView) {
+        if (note.checkXmp) {
             el.note.append(" ", t("review", "writeback_unverified"));
         }
         if (note.kind === "restored") {
@@ -502,6 +519,7 @@ function renderBatch() {
     }
     const count = t("review", "selected", { n: fmt(selected.size) });
     if (!el.batch.classList.contains("is-empty") && el.batch.dataset.lang === currentLang) {
+        el.batch.querySelector(".rv-batch-error").textContent = "";
         el.batch.querySelector(".rv-batch-count").textContent = count;
         return;
     }
@@ -514,10 +532,17 @@ function renderBatch() {
             ${[0, 1, 2, 3, 4, 5].map((r) => `<button type="button" class="secondary rv-batch-rate" data-action="batch-rate" data-value="${r}">${r === 0 ? escHtml(t("review", "rating_none")) : r}</button>`).join("")}
         </span>
         <span class="rv-batch-group">
-            <input class="rv-batch-species" list="rv-values-species" placeholder="${escAttr(t("review", "batch_add_species"))}" aria-label="${escAttr(t("review", "batch_add_species"))}">
+            <select class="rv-batch-op" aria-label="${escAttr(t("review", "col_species"))}">
+                <option value="add_species">${escHtml(t("review", "batch_add_species"))}</option>
+                <option value="rename_species">${escHtml(t("review", "batch_replace"))}</option>
+                <option value="remove_species">${escHtml(t("review", "batch_remove"))}</option>
+            </select>
+            <input class="rv-batch-from" hidden list="rv-values-species" placeholder="${escAttr(t("review", "batch_from"))}" aria-label="${escAttr(t("review", "batch_from"))}">
+            <input class="rv-batch-species" list="rv-values-species" placeholder="${escAttr(t("review", "col_species"))}" aria-label="${escAttr(t("review", "col_species"))}">
             <button type="button" class="secondary" data-action="batch-species">${escHtml(t("review", "apply"))}</button>
         </span>
-        <button type="button" class="link-button" data-action="clear-selection">${escHtml(t("review", "clear_selection"))}</button>`;
+        <button type="button" class="link-button" data-action="clear-selection">${escHtml(t("review", "clear_selection"))}</button>
+        <div class="rv-batch-error" role="alert"></div>`;
 }
 
 function renderList() {
@@ -566,6 +591,7 @@ function row(record, kept) {
             <span class="rv-name" title="${escAttr(record.media)}">${escHtml(record.name)}</span>
             ${record.video ? `<span class="tag">${escHtml(t("review", "video"))}</span>` : ""}
             ${record.changed ? `<span class="tag tag-accent">${escHtml(t("review", "edited"))}</span>` : ""}
+            ${noteMark(record)}
             <span class="rv-folder">${escHtml(record.folder)}</span>
         </td>
         <td>${escHtml(record.deployment)}</td>
@@ -1005,7 +1031,7 @@ function tile(pos) {
         <div class="rv-thumb">${thumbHtml(record)}</div>
         <div class="rv-tile-meta">
             <div class="rv-tile-labels${record.species.length ? "" : " is-none"}" title="${escAttr(labels)}">${escHtml(labels)}</div>
-            <div class="rv-tile-sub">${escHtml([record.deployment, when].filter(Boolean).join(" · "))}${record.changed ? ` <span class="rv-tile-edited">${escHtml(t("review", "edited"))}</span>` : ""}</div>
+            <div class="rv-tile-sub">${noteMark(record)}${escHtml([record.deployment, when].filter(Boolean).join(" · "))}${record.changed ? ` <span class="rv-tile-edited">${escHtml(t("review", "edited"))}</span>` : ""}</div>
             <div class="rv-tile-stars">${stars(record)}</div>
         </div>
     </div>`;
@@ -1163,6 +1189,39 @@ function stopHover() {
 
 // ---- viewer ---------------------------------------------------------------------
 
+function noteMark(record) {
+    if (!record.description) return "";
+    const label = escAttr(t("review", "description"));
+    const preview = record.description.length > 120 ? record.description.slice(0, 120) + "…" : record.description;
+    return `<span class="rv-note-mark" title="${escAttr(preview)}" aria-label="${label}">✎</span> `;
+}
+
+function saveNote(unify = false) {
+    if (!noteDraft && !unify) return true;
+    const record = viewerRecord();
+    const draft = noteDraft ?? { text: record.description };
+    if (!record.description_conflict && draft.text === (record.description ?? "").replace(/\r\n?/g, "\n")) {
+        noteDraft = null;
+        renderViewer();
+        return true;
+    }
+    if (record.description_conflict && !window.confirm(t("review", "note_conflict"))) return false;
+    noteDraft = null;
+    if (edit({ op: "description", files: [record.media], text: draft.text })) return true;
+    noteDraft = draft;
+    return false;
+}
+
+function stopViewerMedia() {
+    const video = el.viewerMedia.querySelector("video");
+    if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+    }
+    el.viewerMedia.replaceChildren();
+}
+
 function openViewer(pos) {
     if (pos < 0 || pos >= shown.length) return;
     stopHover();
@@ -1173,31 +1232,48 @@ function openViewer(pos) {
     el.viewer.classList.remove("hidden");
     document.documentElement.classList.add("rv-viewer-open");
     renderViewer();
+    if (!el.viewer.open) el.viewer.showModal();
     showViewerMedia();
 }
 
 /// Leaving the tab closes the viewer, which would otherwise keep the page from
 /// scrolling.
 export function leave() {
-    closeViewer();
+    return closeViewer();
+}
+
+function dismissViewer() {
+    noteDraft = null;
+    viewing = null;
+    viewerToken++;
+    el.viewer.close();
+    el.viewer.classList.add("hidden");
+    document.documentElement.classList.remove("rv-viewer-open");
+    stopViewerMedia();
+    clearViewerUrls();
+}
+
+function validCounts() {
+    const invalid = el.viewerSide.querySelector('input[data-field=count][aria-invalid="true"]');
+    if (!invalid) return true;
+    invalid.closest("details").open = true;
+    invalid.focus();
+    return false;
 }
 
 function closeViewer() {
-    if (viewing === null) return;
-    viewing = null;
-    viewerToken++;
-    el.viewer.classList.add("hidden");
-    document.documentElement.classList.remove("rv-viewer-open");
-    el.viewerMedia.replaceChildren();
-    clearViewerUrls();
+    if (viewing === null) return true;
+    if (!validCounts() || !saveNote()) return false;
+    dismissViewer();
     render();
     if (view === "grid") grid?.reveal(shown.indexOf(focus));
+    return true;
 }
 
 function stepViewer(delta) {
     if (viewing === null) return;
     const next = Math.max(0, Math.min(shown.length - 1, viewing + delta));
-    if (next === viewing) return;
+    if (next === viewing || !validCounts() || !saveNote()) return;
     viewing = next;
     focus = shown[next];
     anchor = focus;
@@ -1208,6 +1284,100 @@ function stepViewer(delta) {
 
 function viewerRecord() {
     return JSON.parse(session.records_json(Uint32Array.of(shown[viewing])))[0];
+}
+
+const observationFields = ["count", "sex", "life_stage", "behavior"];
+const behaviors = ["marking", "vigilance", "investigating", "resting", "feeding", "drinking",
+    "social", "mating", "courtship", "parental_care", "grooming", "other"];
+// Old tables retain their original, more specific labels.
+const knownBehaviors = new Set([...behaviors, "walking", "running", "standing", "nursing"]);
+const obsLabel = key => escHtml(t("observation", key));
+
+function behaviorList(value) {
+    const unique = new Map();
+    for (const item of value.split("|").map(v => v.trim()).filter(Boolean)) {
+        const key = item.toLowerCase();
+        if (!unique.has(key)) unique.set(key, knownBehaviors.has(key) ? key : item);
+    }
+    return [...unique.values()];
+}
+
+function behaviorInputs(value) {
+    const values = behaviorList(value);
+    return values.map((v, i) => `<button type="button" class="secondary" data-remove-behavior="${i}">${knownBehaviors.has(v) ? obsLabel(v) : escHtml(v)} ×</button>`).join("") +
+        `<select data-field="behavior" aria-label="${obsLabel("behavior")}"><option value="">+ ${obsLabel("behavior")}</option>
+            ${behaviors.filter(v => !values.includes(v)).map(v => `<option value="${v}">${obsLabel(v)}</option>`).join("")}</select>`;
+}
+
+function observationPanel(record) {
+    if (!record.species.length) return "";
+    const open = observationsOpen;
+    return `<details class="rv-observations" ${open ? "open" : ""}><summary>${obsLabel("title")}</summary>
+        ${open ? observationControls(record.index) : ""}</details>`;
+}
+
+const observationChoices = { sex: ["female", "male"], life_stage: ["adult", "subadult", "juvenile"] };
+
+function observationButtons(field, value) {
+    const choices = observationChoices[field];
+    const selected = new Set(value.split("|").map(v => v.trim()).filter(Boolean).map(v =>
+        choices.includes(v.toLowerCase()) ? v.toLowerCase() : v));
+    const items = new Set([...choices, ...selected]);
+    return `<div class="rv-choices rv-${field}" role="group" aria-label="${obsLabel(field)}">
+        ${obsLabel(field)}
+        <div class="rv-toggles">${[...items].map(v =>
+            `<button type="button" class="secondary" data-field="${field}" value="${escAttr(v)}"
+                aria-pressed="${selected.has(v)}">${choices.includes(v) ? obsLabel(v) : escHtml(v)}</button>`
+        ).join("")}</div></div>`;
+}
+
+function observationControls(recordIndex) {
+    const rows = JSON.parse(session.observations_json(recordIndex));
+    return `${rows.map(({ pair, values: [count, sex, stage, behavior] }, index) => !pair.species ? "" :
+            `<fieldset data-observation="${index}">
+                <legend>${index + 1} · ${escHtml([pair.species, pair.individual].filter(Boolean).join(" / "))}</legend>
+                <label>${obsLabel("count")}<input data-field="count" inputmode="numeric" value="${escAttr(count)}" aria-describedby="rv-count-${index}"><span id="rv-count-${index}" role="alert" hidden>${obsLabel("invalid_count")}</span></label>
+                ${observationButtons("sex", sex)}
+                ${observationButtons("life_stage", stage)}
+                <div class="rv-behaviors">${behaviorInputs(behavior)}</div>
+            </fieldset>`).join("")}
+        <span class="rv-hint">${obsLabel("hint")}</span>`;
+}
+
+function changeObservation(control) {
+    const record = viewerRecord();
+    const index = Number(control.closest("[data-observation]").dataset.observation);
+    const { pair, source, values } = JSON.parse(session.observations_json(record.index))[index];
+    const field = control.dataset.field ?? "behavior";
+    const previous = values[observationFields.indexOf(field)];
+    let value = control.value.trim();
+    if (observationChoices[field]) {
+        const buttons = control.parentElement.querySelectorAll("button");
+        value = [...buttons].filter(button => (button.getAttribute("aria-pressed") === "true") !== (button === control))
+            .map(button => button.value).join("|");
+    } else if (field === "behavior") {
+        const list = behaviorList(previous);
+        if (control.hasAttribute("data-remove-behavior")) list.splice(Number(control.dataset.removeBehavior), 1);
+        else if (value) list.push(value);
+        value = list.join("|");
+    }
+    if (field === "count") {
+        const invalid = value !== previous && value !== "" &&
+            (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 4294967295);
+        control.setAttribute("aria-invalid", String(invalid));
+        control.nextElementSibling.hidden = !invalid;
+        if (invalid) return;
+    }
+    if (value === previous) return;
+    if (!edit({ op: "attribute", files: [record.media], index, source, pair, field, value })) {
+        renderViewer();
+        return;
+    }
+    if (field === "behavior") control.closest(".rv-behaviors").innerHTML = behaviorInputs(value);
+    else if (observationChoices[field]) {
+        if (!observationChoices[field].includes(control.value)) control.remove();
+        else control.setAttribute("aria-pressed", String(control.getAttribute("aria-pressed") !== "true"));
+    } else control.defaultValue = control.value = value;
 }
 
 function renderViewer() {
@@ -1224,22 +1394,36 @@ function renderViewer() {
                 <button type="button" class="secondary" data-action="close">${escHtml(t("review", "viewer_close"))}</button>
             </span>
         </div>
-        <h3 class="rv-viewer-name">${escHtml(record.name)}${record.changed ? ` <span class="tag tag-accent">${escHtml(t("review", "edited"))}</span>` : ""}</h3>
+        <div class="rv-edit-error" role="alert"></div>
+        <div class="rv-storage-warning rv-note" role="alert" ${storageFailed ? "" : "hidden"}>${storageFailed ? escHtml(t("review", "storage_failed")) : ""}</div>
+        <h3 class="rv-viewer-name" id="rv-viewer-title">${escHtml(record.name)} <span class="tag tag-accent" ${record.changed ? "" : "hidden"}>${escHtml(t("review", "edited"))}</span></h3>
         <div class="rv-viewer-fields" data-i="${record.index}">
             ${row(t("review", "col_rating"), `<span class="rv-rating">${stars(record)}</span>`)}
             ${row(t("review", "col_species"), `<span class="rv-chips">${record.species.map((s) => chip("species", s, s)).join("")}${adder(record, "species")}</span>`)}
             ${row(t("review", "col_individuals"), `<span class="rv-chips">${individualChips(record)}${adder(record, "individual")}</span>`)}
+            ${observationPanel(record)}
+            ${row(t("review", "description"), `
+                <textarea class="rv-description" rows="2" aria-label="${escAttr(t("review", "description"))}" placeholder="${escAttr(t("review", "note_placeholder"))}"></textarea>
+                ${record.description_conflict ? `<span class="rv-hint">${escHtml(t("review", "note_conflict_hint"))}
+                    <button type="button" class="link-button" data-action="unify-note" ${noteDraft ? "hidden" : ""}>${escHtml(t("review", "unify_note"))}</button></span>` : ""}
+                <div class="rv-note-actions" ${noteDraft ? "" : "hidden"}>
+                    <button type="button" data-action="save-note">${escHtml(t("review", "apply"))}</button>
+                    <button type="button" class="secondary" data-action="cancel-note">${escHtml(t("review", "note_cancel"))}</button>
+                </div>`)}
+            ${record.video ? row(t("review", "speed"), `<select class="rv-speed" aria-label="${escAttr(t("review", "speed"))}">${[...new Set([0.5, 1, 1.5, 2, 4, videoSpeed])].sort((a, b) => a - b).map(n => `<option value="${n}"${n === videoSpeed ? " selected" : ""}>${n}×</option>`).join("")}</select>`) : ""}
             ${row(t("review", "col_time"), escHtml(record.datetime))}
             ${row(t("review", "col_deployment"), escHtml(record.deployment))}
             ${row(t("review", "folders"), escHtml(record.folder))}
             ${row(t("review", "path"), `<span class="rv-path">${escHtml(record.media)}</span> <button type="button" class="link-button" data-action="copy">${escHtml(t("review", "copy_path"))}</button>`)}
         </div>
         <p class="rv-hint">${escHtml(t("review", "viewer_keys"))}</p>`;
+    el.viewerSide.querySelector(".rv-description").value = noteDraft?.text ?? record.description ?? "";
     if (editor) el.viewerSide.querySelector(".rv-add-input")?.select();
 }
 
 async function showViewerMedia() {
     const token = ++viewerToken;
+    stopViewerMedia();
     const record = viewerRecord();
     const note = (text, path = "") => {
         const box = document.createElement("div");
@@ -1276,11 +1460,29 @@ async function showViewerMedia() {
     if (record.video) {
         const video = document.createElement("video");
         video.controls = true;
+        video.playsInline = true;
+        video.defaultPlaybackRate = videoSpeed;
         video.src = url;
+        video.playbackRate = videoSpeed;
+        video.addEventListener("ratechange", () => {
+            if (token !== viewerToken || video.readyState === 0) return;
+            videoSpeed = video.playbackRate;
+            const select = el.viewerSide.querySelector(".rv-speed");
+            if (select) {
+                if (![...select.options].some(o => Number(o.value) === videoSpeed))
+                    select.add(new Option(videoSpeed + "×", videoSpeed));
+                select.value = String(videoSpeed);
+            }
+        });
         video.addEventListener("error", () => {
             if (token === viewerToken) note(t("review", "cannot_play", { ext: record.name.split(".").pop().toUpperCase() }), record.media);
         });
         el.viewerMedia.replaceChildren(video);
+        video.play().catch(error => {
+            if (token !== viewerToken || error.name !== "NotAllowedError") return;
+            video.muted = true;
+            video.play().catch(() => {}); // Native controls remain available.
+        });
         el.viewerMedia.dataset.name = record.name;
     } else {
         const img = document.createElement("img");
@@ -1342,14 +1544,18 @@ function edit(change) {
     try {
         session.apply(JSON.stringify(change));
     } catch (error) {
-        showError(message(error));
+        if (viewing !== null) {
+            el.viewerSide.querySelector(".rv-edit-error").textContent = message(error);
+        } else showError(message(error));
         return false;
     }
+    el.viewerSide.querySelector(".rv-edit-error")?.replaceChildren();
     clearError();
     note = null;
     save();
-    renderDatalists();
-    render();
+    if (change.op !== "attribute") renderDatalists();
+    // Preserve focus while moving between observation fields.
+    render(change.op === "attribute");
     return true;
 }
 
@@ -1656,16 +1862,59 @@ function wire() {
         refresh();
     });
 
+    el.batch.addEventListener("input", () => {
+        el.batch.querySelector(".rv-batch-error").textContent = "";
+    });
+    el.batch.addEventListener("change", event => {
+        if (!event.target.matches(".rv-batch-op")) return;
+        const op = event.target.value;
+        el.batch.querySelector(".rv-batch-from").hidden = op !== "rename_species";
+        const input = el.batch.querySelector(".rv-batch-species");
+        input.value = "";
+        input.placeholder = t("review", op === "rename_species" ? "batch_to" : "col_species");
+        input.setAttribute("aria-label", input.placeholder);
+        el.batch.querySelector(".rv-batch-from").value = "";
+    });
     el.batch.addEventListener("click", (event) => {
         const button = event.target.closest("[data-action]");
         if (!button) return;
         const indices = [...selected];
         if (button.dataset.action === "batch-rate") rate(indices, Number(button.dataset.value));
         if (button.dataset.action === "batch-species") {
+            const feedback = el.batch.querySelector(".rv-batch-error");
+            feedback.textContent = "";
             const value = el.batch.querySelector(".rv-batch-species").value.trim();
-            if (value && confirmNew("species", value)) {
-                edit({ op: "add_species", files: mediaOf(indices), species: value });
+            const op = el.batch.querySelector(".rv-batch-op").value;
+            const from = el.batch.querySelector(".rv-batch-from").value.trim();
+            if (!value || (op === "rename_species" && !from)) {
+                el.batch.querySelector(op === "rename_species" && !from ? ".rv-batch-from" : ".rv-batch-species").focus();
+                return;
             }
+            let files;
+            if (op === "remove_species") {
+                const plan = JSON.parse(session.removal_plan_json(Uint32Array.from(indices), value));
+                if (plan.count) {
+                    const lines = plan.blocked.map(([file, reason]) =>
+                        file + " · " + t("review", reason.startsWith("last-species:") ? "only_species" : "only_individual"));
+                    feedback.textContent = [t("review", "batch_blocked", { n: fmt(plan.count) }), ...lines].join("\n");
+                    return;
+                }
+                files = plan.files;
+            } else {
+                const records = JSON.parse(session.records_json(Uint32Array.from(indices)));
+                files = records.filter(r => op === "add_species" ? !r.species.includes(value)
+                    : from !== value && r.species.includes(from)).map(r => r.media);
+            }
+            if (!files.length) {
+                feedback.textContent = t("review", "batch_no_match");
+                return;
+            }
+            if (op !== "remove_species" && !confirmNew("species", value)) return;
+            if (op !== "add_species" && !window.confirm(t("review", "batch_confirm", {
+                n: fmt(files.length), total: fmt(indices.length),
+                action: op === "rename_species" ? from + " → " + value : t("review", "batch_remove") + " " + value,
+            }))) return;
+            edit(op === "rename_species" ? { op, files, from, to: value } : { op, files, species: value });
         }
         if (button.dataset.action === "clear-selection") {
             selected = new Set();
@@ -1718,22 +1967,88 @@ function wire() {
         const tile = event.target.closest(".rv-tile");
         if (tile && !event.target.closest("[data-action]")) openViewer(Number(tile.dataset.pos));
     });
+    el.viewer.addEventListener("cancel", event => {
+        event.preventDefault();
+        closeViewer();
+    });
+    el.viewerSide.addEventListener("toggle", event => {
+        const panel = event.target;
+        if (!panel.matches(".rv-observations")) return;
+        observationsOpen = panel.open;
+        if (panel.open && panel.childElementCount === 1) {
+            panel.insertAdjacentHTML("beforeend", observationControls(shown[viewing]));
+        }
+    }, true);
+    el.viewerSide.addEventListener("input", event => {
+        if (!event.target.matches(".rv-description")) return;
+        const original = viewerRecord().description ?? "";
+        const text = event.target.value.trim() ? event.target.value : "";
+        noteDraft = text === original.replace(/\r\n?/g, "\n") ? null : { text };
+        const unify = el.viewerSide.querySelector('[data-action="unify-note"]');
+        if (unify) unify.hidden = !!noteDraft;
+        el.viewerSide.querySelector(".rv-note-actions").hidden = !noteDraft;
+    });
+    el.viewerSide.addEventListener("change", event => {
+        if (event.target.matches("input[data-field=count], select[data-field=behavior]")) return changeObservation(event.target);
+        if (!event.target.matches(".rv-speed")) return;
+        videoSpeed = Number(event.target.value);
+        const video = el.viewerMedia.querySelector("video");
+        if (video) video.playbackRate = videoSpeed;
+        event.target.blur();
+    });
     el.viewerSide.addEventListener("click", (event) => {
+        if (event.target.matches("[data-remove-behavior], .rv-choices button")) return changeObservation(event.target);
         const control = event.target.closest("[data-action]");
         if (!control) return;
         const action = control.dataset.action;
+        if (!validCounts()) return;
         if (action === "prev") stepViewer(-1);
         else if (action === "next") stepViewer(1);
         else if (action === "close") closeViewer();
+        else if (action === "save-note") saveNote();
+        else if (action === "unify-note") saveNote(true);
+        else if (action === "cancel-note") {
+            noteDraft = null;
+            renderViewer();
+        }
         else if (action === "copy") copyPath(control);
         else recordAction(Number(el.viewerSide.querySelector("[data-i]").dataset.i), control);
     });
     el.section.addEventListener("keydown", (event) => {
+        // Escape belongs to the active editor before the native dialog.
+        if (event.isComposing) {
+            if (event.key === "Escape") event.preventDefault();
+            return;
+        }
+        if (event.key === "Escape" && event.target.matches(".rv-description")) {
+            event.preventDefault();
+            event.target.blur();
+            return;
+        }
+        if (event.target.matches("[data-field=count]")) {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                changeObservation(event.target);
+                if (event.target.getAttribute("aria-invalid") !== "true") event.target.blur();
+            } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.target.value = event.target.defaultValue;
+                event.target.blur();
+                changeObservation(event.target);
+            }
+            return;
+        }
+        if (event.key === "Enter" && event.target.matches(".rv-batch-from, .rv-batch-species")) {
+            event.preventDefault();
+            el.batch.querySelector('[data-action="batch-species"]').click();
+            return;
+        }
         if (!event.target.classList.contains("rv-add-input")) return;
         if (event.key === "Enter") {
             event.preventDefault();
             commitEditor(event.target.closest(".rv-add-box"));
         } else if (event.key === "Escape") {
+            event.preventDefault();
             event.stopPropagation();
             editor = null;
             renderItems();
@@ -1816,6 +2131,7 @@ async function copyPath(button) {
 }
 
 function undo() {
+    if (viewing !== null && !validCounts()) return;
     if (session.undo()) {
         note = null;
         save();
@@ -1830,7 +2146,7 @@ function undo() {
 function onKey(event) {
     if (!session || el.section.classList.contains("hidden")) return;
     const tag = event.target.tagName;
-    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (event.isComposing || tag === "VIDEO" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
         undo();
@@ -1845,6 +2161,7 @@ function onKey(event) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key;
     if (viewing !== null) {
+        if (!validCounts()) return;
         if (key === "Escape") closeViewer();
         else if (key === "ArrowLeft") stepViewer(-1);
         else if (key === "ArrowRight") stepViewer(1);

@@ -198,7 +198,16 @@ await until(`document.querySelector("#review-viewer-media video, #review-viewer-
 await sleep(1500);
 const vstate = await ev(`(() => { const v = document.querySelector("#review-viewer-media video"); return v ? "video readyState " + v.readyState + (v.error ? " error " + v.error.code : "") : document.querySelector("#review-viewer-media").textContent; })()`);
 check("a copied MP4 opens in the viewer", vstate.startsWith("video readyState") && !vstate.includes("error"), vstate);
+check("opened video plays automatically", await ev('document.querySelector("#review-viewer-media video")?.paused === false'));
+await ev('(() => { const s = document.querySelector(".rv-speed"); s.value = "2"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+check("viewer speed changes", await ev('document.querySelector("#review-viewer-media video").playbackRate === 2'));
+await ev('document.querySelector("#review-viewer-media video").playbackRate = 1.25');
+check("native player speed syncs", await until('document.querySelector(".rv-speed")?.value === "1.25"', 3000));
 await shot("05-video");
+await key("Escape");
+await realClick(`#review-list tbody tr:nth-child(${videoPos + 1}) .rv-time`, 2);
+await until('document.querySelector("#review-viewer-media video")?.readyState >= 2', 10000);
+check("viewer remembers speed", await ev('document.querySelector("#review-viewer-media video")?.playbackRate === 1.25 && document.querySelector(".rv-speed").value === "1.25"'));
 await key("Escape");
 const missingPos = await ev(`[...document.querySelectorAll("#review-list tbody tr")].findIndex(r => r.textContent.includes("Ere 0048.MP4"))`);
 await ev(`document.querySelectorAll("#review-list tbody tr")[${missingPos}].querySelector(".rv-time").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);

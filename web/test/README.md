@@ -41,7 +41,8 @@ ignored. The runner prepares only the files used by selected suites with availab
 The synthetic quality and writeback-ui browser suites run from the repository
 alone. The writeback suite starts a temporary HTTP endpoint and checks the
 actual requests for legacy and batch sessions, including a 156-file submission,
-partial failure, edits during a request, retry, disconnect and undo. It does
+partial failure, edits during a request, retry, disconnect and undo. It also checks
+batch species edits, restored notes, per-row attributes and CSV-only export. It does
 not write real XMP files. Run `node web/test/run.mjs --no-native writeback writeback-ui`
 to check both the receipt parser and the browser workflow.
 The expected counts for data-dependent tests are for the tables named in the

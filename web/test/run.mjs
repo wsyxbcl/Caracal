@@ -74,7 +74,7 @@ const SUITES = [
     ["subset", "subset-e2e.mjs", ["media"], () => [Q(), e2e("subset.csv")], 2],
     ["level", "level-e2e.mjs", ["table", "media"], () => [Q(), config.table], 5],
     ["review", "review-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "review")], 31],
-    ["media", "media-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "media")], 36],
+    ["media", "media-e2e.mjs", ["table", "media"], () => [Q(), config.table, join(OUT, "media")], 40],
     // These two read the folder `media` leaves in the browser's private storage: keep them after it.
     ["recall", "recall-e2e.mjs", ["table", "media"], () => [Q(), config.table], 24],
     ["copy-folder", "copy-folder-e2e.mjs", ["table", "media"], () => [Q(), config.table], 4],
@@ -84,7 +84,7 @@ const SUITES = [
     ["highlight", "highlight-e2e.mjs", ["bridge"], () => [P(), B()], 11],
     ["mfilter", "mfilter-e2e.mjs", ["bridge"], () => [P(), B()], 13],
     ["nav", "nav-e2e.mjs", ["bridge"], () => [P(), B()], 17],
-    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 8],
+    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 16],
     ["save", "save-e2e.mjs", ["bridge"], () => [P(), B(), join(OUT, "save")], 11],
     ["select", "select-e2e.mjs", ["bridge"], () => [P(), B()], 10],
     ["viewer-side", "viewer-side-e2e.mjs", ["bridge"], () => [P(), B()], 5],
@@ -280,7 +280,7 @@ async function check(suite) {
 }
 
 function native(name, cwd) {
-    const r = spawnSync("cargo", ["test", "--release"], { cwd, encoding: "utf8" });
+    const r = spawnSync("cargo", ["test", "--release", "--locked"], { cwd, encoding: "utf8" });
     const text = r.stdout + r.stderr;
     const passed = [...text.matchAll(/(\d+) passed/g)].reduce((n, m) => n + Number(m[1]), 0);
     report(name, r.status === 0 ? "ok" : "FAIL", `${passed} passed`);

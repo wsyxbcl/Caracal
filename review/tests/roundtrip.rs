@@ -75,7 +75,23 @@ fn serval_xmp_write_sees_exactly_the_edits() {
         records.all[rated].media, old_species, records.all[renamed].media
     );
 
-    for (scope, name) in [(Scope::Changed, "changed"), (Scope::All, "all")] {
+    records.apply(&mut history, Edit::Description {
+        files: vec![records.all[rated].media.clone()],
+        text: "CSV only, 复核".into(),
+    }).unwrap();
+    let observation = &records.original_observations(&records.all[rated])[0];
+    for (field, value) in [("behavior", "walking|marking"), ("sex", "female|male"), ("life_stage", "adult|juvenile")] {
+        records.apply(&mut history, Edit::Attribute {
+            files: vec![records.all[rated].media.clone()],
+            index: 0, source: observation.source, pair: observation.pair.clone(),
+            field: field.into(), value: value.into(),
+        }).unwrap();
+    }
+    for (scope, name) in [
+        (Scope::Changed, "changed"),
+        (Scope::All, "all"),
+        (Scope::Writeback(vec![rated, renamed]), "writeback"),
+    ] {
         let summary = dry_run(&serval, &records.export(&scope), name);
         println!("{name}: {summary}");
         assert_eq!(summary["changed"], 2, "{name}");
