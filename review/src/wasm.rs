@@ -44,6 +44,8 @@ struct RecordView<'a> {
     pairs: &'a [crate::records::Pair],
     rating: Option<i8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    keywords: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     description_conflict: bool,
@@ -160,6 +162,7 @@ impl ReviewSession {
                 individuals: r.current.individuals(),
                 pairs: &r.current.pairs,
                 rating: r.current.rating,
+                keywords: r.current.keywords.as_deref(),
                 description: r.current.description.as_deref(),
                 description_conflict: r.current.description_conflict,
                 changed: r.changed(),
@@ -182,6 +185,11 @@ impl ReviewSession {
     /// Values seen in the table, most used first: "species" or "individual".
     pub fn values_json(&self, field: &str) -> String {
         json(&self.records.values(field == "individual"))
+    }
+
+    pub fn paste_plan_json(&self, edit_json: &str) -> Result<String, JsValue> {
+        let edit: Edit = serde_json::from_str(edit_json).map_err(to_js)?;
+        self.records.paste_plan(&edit).map(|plan| json(&plan)).map_err(to_js)
     }
 
     /// Apply an edit (see `Edit` for the JSON shape). On error nothing changed;

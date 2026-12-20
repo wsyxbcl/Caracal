@@ -107,3 +107,90 @@ export class VirtualGrid {
         return this.rows.querySelector(`[data-pos="${index}"]`);
     }
 }
+
+// One row or column of fixed-size thumbnails. Keep buttons in place while
+// images arrive so that scrolling and keyboard focus survive cache updates.
+export class Filmstrip {
+    constructor(root, read, paint, request) {
+        this.root = root;
+        this.track = root.firstElementChild;
+        this.read = read;
+        this.paint = paint;
+        this.request = request;
+        this.position = "bottom";
+        try {
+            const value = localStorage.getItem("caracal.review.film");
+            if (["left", "off"].includes(value)) this.position = value;
+        } catch {}
+        this.schedule = () => {
+            this.frame ??= requestAnimationFrame(() => {
+                this.frame = null;
+                this.draw();
+            });
+        };
+        root.addEventListener("scroll", this.schedule);
+        new ResizeObserver(this.schedule).observe(root);
+    }
+
+    move(position) {
+        this.position = position;
+        try { localStorage.setItem("caracal.review.film", position); } catch {}
+        this.clear();
+    }
+
+    clear() {
+        this.current = null;
+        this.track.replaceChildren();
+        this.visible = new Map();
+    }
+
+    update(length, current, selected) {
+        this.root.parentElement.dataset.position = this.position;
+        this.root.hidden = this.position === "off";
+        this.length = length;
+        this.selected = selected;
+        if (this.current !== current) this.reveal = true;
+        this.current = current;
+        this.schedule();
+    }
+
+    draw() {
+        if (this.current == null || this.root.hidden) return;
+        const vertical = this.position === "left";
+        const step = vertical ? 82 : 108;
+        const size = vertical ? this.root.clientHeight : this.root.clientWidth;
+        if (!size) return;
+        const scroll = vertical ? "scrollTop" : "scrollLeft";
+        this.track.style.cssText = (vertical ? "height:" : "width:") + this.length * step + "px";
+        if (this.reveal) {
+            this.root[scroll] = (this.current + 0.5) * step - size / 2;
+            this.reveal = false;
+        }
+        const start = Math.max(0, Math.floor(this.root[scroll] / step) - 2);
+        const records = this.read(start, Math.min(this.length, start + Math.ceil(size / step) + 5));
+        for (const [pos, item] of this.visible) {
+            if (pos >= start && pos < start + records.length) continue;
+            item.button.remove();
+            this.visible.delete(pos);
+        }
+        records.forEach((record, i) => {
+            const pos = start + i;
+            if (!this.visible.has(pos)) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.dataset.frame = pos;
+                button.style[vertical ? "top" : "left"] = pos * step + "px";
+                button.title = record.name;
+                button.setAttribute("aria-label", record.name);
+                this.track.append(button);
+                this.visible.set(pos, { button });
+            }
+            const item = this.visible.get(pos);
+            item.button.setAttribute("aria-current", String(pos === this.current));
+            item.button.setAttribute("aria-pressed", String(this.selected.has(record.index)));
+            const html = this.paint(record);
+            if (item.html !== html) item.button.innerHTML = item.html = html;
+        });
+        this.request(records.map(r => r.media), this.schedule);
+    }
+}

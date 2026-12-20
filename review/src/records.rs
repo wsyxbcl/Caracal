@@ -13,7 +13,7 @@ use crate::deploy_path;
 use crate::table::Table;
 
 /// A species and an individual from one row; either may be empty.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 pub struct Pair {
     pub species: String,
     pub individual: String,
@@ -22,7 +22,7 @@ pub struct Pair {
 pub const ATTRIBUTES: [&str; 4] = ["count", "sex", "life_stage", "behavior"];
 
 /// Materialized only for the viewer and files with observation or label edits.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub source: Option<usize>,
     pub pair: Pair,
@@ -38,6 +38,7 @@ pub struct Labels {
     pub observations: Option<Vec<Observation>>,
     /// -1 (rejected) to 5; 0 is "no rating", None is an empty cell.
     pub rating: Option<i8>,
+    pub keywords: Option<Box<str>>,
     pub description: Option<Box<str>>,
     pub description_conflict: bool,
 }
@@ -58,7 +59,7 @@ impl Labels {
             pairs.sort();
             pairs
         };
-        self.description == other.description && self.description_conflict == other.description_conflict
+        self.keywords == other.keywords && self.description == other.description && self.description_conflict == other.description_conflict
             && self.rating == other.rating && sorted(self) == sorted(other)
             && self.observations == other.observations
     }
@@ -91,6 +92,7 @@ pub struct Record {
     /// Whether `current` differs from `original`, kept by `set_current`
     /// because filters and counts ask it for every file.
     is_changed: bool,
+    words: OnceCell<Box<[String]>>,
 }
 
 impl Record {
@@ -99,6 +101,10 @@ impl Record {
     }
 
     pub fn set_current(&mut self, labels: Labels) {
+        if self.current.description != labels.description || self.current.keywords != labels.keywords
+            || self.current.description_conflict != labels.description_conflict {
+            self.words.take();
+        }
         self.is_changed = !labels.same_as(&self.original);
         self.current = labels;
     }
@@ -121,6 +127,8 @@ pub struct Columns {
     pub species: Option<usize>,
     pub individual: Option<usize>,
     pub rating: Option<usize>,
+    pub keywords: Option<usize>,
+    pub attributes: [Option<usize>; 4],
     pub description: Option<usize>,
     pub datetime: Option<usize>,
     pub deployment: Option<usize>,
@@ -143,6 +151,8 @@ impl Columns {
             species,
             individual: table.column("individual"),
             rating: table.column("rating"),
+            keywords: table.column("keywords"),
+            attributes: ATTRIBUTES.map(|name| table.column(name)),
             description: table.column("description"),
             datetime: table.column("datetime").or_else(|| table.column("datetime_original")),
             deployment: table.column("deployment"),
@@ -158,6 +168,7 @@ pub struct Records {
     pub table: Table,
     pub columns: Columns,
     pub all: Vec<Record>,
+    pub(crate) by_media: HashMap<String, usize>,
     /// For each table row, its record.
     pub row_record: Vec<Option<usize>>,
     pub issues: crate::serval_time::Issues,
@@ -232,9 +243,10 @@ impl Records {
                     deployment: String::new(),
                     datetime: String::new(),
                     rows: Vec::new(),
-                    original: Labels { pairs: Vec::new(), observations: None, rating: None, description: None, description_conflict: false },
-                    current: Labels { pairs: Vec::new(), observations: None, rating: None, description: None, description_conflict: false },
+                    original: Labels { pairs: Vec::new(), observations: None, rating: None, keywords: None, description: None, description_conflict: false },
+                    current: Labels { pairs: Vec::new(), observations: None, rating: None, keywords: None, description: None, description_conflict: false },
                     is_changed: false,
+                    words: OnceCell::new(),
                 });
                 all.len() - 1
             });
@@ -247,6 +259,14 @@ impl Records {
             };
             if !record.original.pairs.contains(&pair) {
                 record.original.pairs.push(pair);
+            }
+            let words = table.cell(row, columns.keywords);
+            if !words.is_empty() && Some(words) != record.original.keywords.as_deref() {
+                let mut items: Vec<&str> = Vec::new();
+                for word in record.original.keywords.as_deref().unwrap_or("").split('|').chain(words.split('|')).map(str::trim) {
+                    if !word.is_empty() && !items.iter().any(|w| w.eq_ignore_ascii_case(word)) { items.push(word); }
+                }
+                if !items.is_empty() { record.original.keywords = Some(items.join("|").into()); }
             }
             if let Some(value) = columns.description.and_then(|c| table.rows[row].cells.get(c))
                 && !value.trim().is_empty()
@@ -326,11 +346,11 @@ impl Records {
             record.folder = folder;
         }
 
-        Ok(Records { table, columns, all, row_record, issues, deployment_source, orders: Default::default() })
+        Ok(Records { table, columns, all, by_media, row_record, issues, deployment_source, orders: Default::default() })
     }
 
     pub fn original_observations(&self, record: &Record) -> Vec<Observation> {
-        let columns = ATTRIBUTES.map(|name| self.table.column(name));
+        let columns = self.columns.attributes;
         record.rows.iter().filter_map(|&row| {
             let species = self.table.cell(row, self.columns.species);
             let individual = self.table.cell(row, self.columns.individual);
@@ -364,7 +384,7 @@ impl Records {
     /// The records the filters keep, in `order`.
     pub fn query(&self, filters: &Filters, order: Order) -> Vec<usize> {
         let query = Query::new(filters);
-        self.sorted(order).iter().copied().filter(|&i| query.keeps(&self.all[i])).collect()
+        self.sorted(order).iter().copied().filter(|&i| query.keeps(self, &self.all[i])).collect()
     }
 
     fn sorted(&self, order: Order) -> &[usize] {
@@ -387,69 +407,132 @@ impl Records {
     }
 
     pub fn keeps(&self, index: usize, filters: &Filters) -> bool {
-        Query::new(filters).keeps(&self.all[index])
+        Query::new(filters).keeps(self, &self.all[index])
+    }
+
+    // Borrow CSV cells until the first observation edit. Counts and the query
+    // visit exactly the same rows, including repeated species/individual pairs.
+    fn visit_rows<'a>(&'a self, record: &'a Record, mut visit: impl FnMut([&'a str; 6])) {
+        if let Some(rows) = &record.current.observations {
+            for o in rows {
+                visit([&o.pair.species, &o.pair.individual, &o.values[0], &o.values[1], &o.values[2], &o.values[3]]);
+            }
+        } else {
+            for &i in &record.rows {
+                let species = self.table.cell(i, self.columns.species);
+                let id = self.table.cell(i, self.columns.individual);
+                if species.is_empty() && id.is_empty() && !record.original.pairs.iter().any(|p| p.species.is_empty() && p.individual.is_empty()) {
+                    continue;
+                }
+                let [count, sex, stage, behavior] = self.columns.attributes.map(|col| self.table.cell(i, col));
+                visit([species, id, count, sex, stage, behavior]);
+            }
+        }
+    }
+
+    fn notes<'a>(&'a self, record: &'a Record) -> impl Iterator<Item = &'a str> {
+        record.current.description.as_deref().into_iter().chain(
+            record.rows.iter().filter(|_| record.current.description_conflict)
+                .map(|&i| self.table.cell(i, self.columns.description)))
+    }
+
+    fn keywords<'a>(&self, record: &'a Record) -> &'a [String] {
+        record.words.get_or_init(|| self.parse_words(record).into_boxed_slice())
+    }
+
+    fn parse_words(&self, record: &Record) -> Vec<String> {
+        let mut values = Vec::new();
+        let mut add = |s: &str| {
+            let word = s.trim().to_lowercase();
+            if !word.is_empty() && !values.contains(&word) {
+                values.push(word);
+            }
+        };
+        if let Some(words) = &record.current.keywords {
+            words.split('|').for_each(&mut add);
+        }
+        for note in self.notes(record) {
+            for part in note.split_whitespace().filter_map(|part| part.strip_prefix('#')) {
+                add(part.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').next().unwrap_or(""));
+            }
+        }
+        values
     }
 
     pub fn counts(&self, filters: &Filters) -> Counts {
         let query = Query::new(filters);
-        let mut species: HashMap<&str, usize> = HashMap::new();
-        let mut individuals: HashMap<&str, usize> = HashMap::new();
-        let mut deployments: HashMap<&str, usize> = HashMap::new();
-        let mut folders: HashMap<&str, usize> = HashMap::new();
+        let mut rows: [HashMap<&str, usize>; 6] = Default::default();
+        let mut deployments = HashMap::new();
+        let mut folders = HashMap::new();
+        let mut words = HashMap::new();
         let mut counts = Counts::default();
+        let mut unique: [Vec<&str>; 6] = Default::default();
         for record in &self.all {
-            let labels = &record.current;
-            let (names, ids) = (labels.species(), labels.individuals());
-            let passes = query.passes(record, &names, &ids);
-            // A facet counts a file that passes every filter but its own.
-            let counted = |facet: Facet| passes.iter().enumerate().all(|(i, &ok)| ok || i == facet as usize);
-            if passes.iter().all(|&ok| ok) {
+            counts.has_notes |= record.current.description.is_some();
+            let passes = query.file_passes(self, record);
+            let keywords = self.keywords(record);
+            let keyword_match = query.words_match(keywords);
+            let file_match = passes.iter().all(|&ok| ok);
+            let mut matched = false;
+            for values in &mut unique { values.clear(); }
+            self.visit_rows(record, |row| {
+                counts.has_counts |= !row[2].trim().is_empty();
+                let ok = query.row_passes(row);
+                matched |= ok.iter().all(|&b| b);
+                if file_match && keyword_match {
+                    for i in [0, 1, 3, 4, 5] {
+                        if !ok.iter().enumerate().all(|(j, &b)| b || j == i) { continue; }
+                        let mut collect = |v| {
+                            let seen = if i < 2 { unique[i].contains(&v) }
+                                else { unique[i].iter().any(|old| old.eq_ignore_ascii_case(v)) };
+                            if !seen { unique[i].push(v); }
+                        };
+                        if i < 2 { collect(row[i]); }
+                        else { row[i].split('|').map(str::trim).filter(|v| !v.is_empty()).for_each(collect); }
+                    }
+                }
+            });
+            for i in [0, 1, 3, 4, 5] {
+                for &v in &unique[i] { *rows[i].entry(v).or_default() += 1; }
+            }
+            if !matched { continue; }
+            if file_match && keyword_match {
                 counts.total += 1;
                 counts.changed += record.changed() as usize;
+                // Keyword choices narrow the current set, so these are co-occurrences.
+                for word in keywords { *words.entry(word.as_str()).or_insert(0) += 1; }
             }
-            if counted(Facet::Species) {
-                if names.is_empty() {
-                    *species.entry("").or_default() += 1;
-                }
-                for &value in &names {
-                    *species.entry(value).or_default() += 1;
-                }
-            }
-            if counted(Facet::Individual) {
-                if ids.is_empty() {
-                    *individuals.entry("").or_default() += 1;
-                }
-                for &value in &ids {
-                    *individuals.entry(value).or_default() += 1;
-                }
-            }
-            if counted(Facet::Rating) {
-                counts.ratings[(rating_bucket(labels.rating) + 1) as usize] += 1;
-            }
-            if counted(Facet::Deployment) {
-                *deployments.entry(&record.deployment).or_default() += 1;
-            }
-            if counted(Facet::MediaType) {
-                counts.media_types[record.video as usize] += 1;
-            }
-            if counted(Facet::Folder) {
-                *folders.entry(&record.folder).or_default() += 1;
-            }
+            if !keyword_match { continue; }
+            let counted = |facet| passes.iter().enumerate().all(|(i, &ok)| ok || i == facet);
+            if counted(0) { counts.ratings[(rating_bucket(record.current.rating) + 1) as usize] += 1; }
+            if counted(1) { *deployments.entry(record.deployment.as_str()).or_insert(0) += 1; }
+            if counted(2) { *folders.entry(record.folder.as_str()).or_insert(0) += 1; }
+            if counted(3) { counts.media_types[record.video as usize] += 1; }
         }
-        let most_first = |map: HashMap<&str, usize>| {
-            let mut out: Vec<(String, usize)> = map.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
-            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let [species, individuals, _, sex, stage, behavior] = rows;
+        let sorted = |map: HashMap<&str, usize>, alphabetic: bool| {
+            let mut out: Vec<_> = map.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
+            if alphabetic { out.sort_by(|a, b| natural(&a.0, &b.0)); }
+            else { by_frequency(&mut out); }
             out
         };
-        let by_name = |map: HashMap<&str, usize>| {
-            let mut out: Vec<(String, usize)> = map.into_iter().map(|(v, n)| (v.to_string(), n)).collect();
-            out.sort_by(|a, b| natural(&a.0, &b.0));
-            out
+        counts.species = sorted(species, false);
+        counts.individuals = sorted(individuals, false);
+        counts.deployments = sorted(deployments, true);
+        counts.folders = sorted(folders, true);
+        counts.keywords = sorted(words, false);
+        let normalized = |map: HashMap<&str, usize>| {
+            let mut merged = HashMap::new();
+            for (label, count) in map {
+                *merged.entry(label.to_ascii_lowercase()).or_insert(0) += count;
+            }
+            let mut values = merged.into_iter().collect::<Vec<_>>();
+            by_frequency(&mut values);
+            values
         };
-        counts.species = most_first(species);
-        counts.individuals = most_first(individuals);
-        counts.deployments = by_name(deployments);
-        counts.folders = by_name(folders);
+        counts.sex = normalized(sex);
+        counts.life_stage = normalized(stage);
+        counts.behavior = normalized(behavior);
         counts
     }
 }
@@ -464,6 +547,14 @@ pub fn rating_bucket(rating: Option<i8>) -> i8 {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Filters {
+    pub text: String,
+    pub has_note: Option<bool>,
+    pub keywords: Vec<String>,
+    pub sex: Vec<String>,
+    pub life_stage: Vec<String>,
+    pub behavior: Vec<String>,
+    pub min_count: Option<u32>,
+    pub max_count: Option<u32>,
     pub species: Vec<String>,
     pub individuals: Vec<String>,
     pub ratings: Vec<i8>,
@@ -489,19 +580,13 @@ pub enum Order {
     Name,
 }
 
-/// The faceted filters, in the order of `Query::passes`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Facet {
-    Species,
-    Individual,
-    Rating,
-    Deployment,
-    Folder,
-    MediaType,
+fn by_frequency(values: &mut [(String, usize)]) {
+    values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 }
 
 struct Query<'a> {
     filters: &'a Filters,
+    text: String,
     species: HashSet<&'a str>,
     individuals: HashSet<&'a str>,
     deployments: HashSet<&'a str>,
@@ -511,8 +596,9 @@ struct Query<'a> {
 impl<'a> Query<'a> {
     fn new(filters: &'a Filters) -> Self {
         let set = |values: &'a [String]| values.iter().map(String::as_str).collect();
-        Query {
+        Self {
             filters,
+            text: filters.text.trim().to_lowercase(),
             species: set(&filters.species),
             individuals: set(&filters.individuals),
             deployments: set(&filters.deployments),
@@ -520,34 +606,46 @@ impl<'a> Query<'a> {
         }
     }
 
-    fn keeps(&self, record: &Record) -> bool {
-        let labels = &record.current;
-        self.passes(record, &labels.species(), &labels.individuals()).iter().all(|&ok| ok)
+    fn words_match(&self, words: &[String]) -> bool {
+        self.filters.keywords.iter().all(|v| words.contains(v))
     }
 
-    /// Whether the record passes each filter: the six facets (in `Facet`
-    /// order), then the date range, the time of day, then "changed only".
-    fn passes(&self, record: &Record, species: &[&str], individuals: &[&str]) -> [bool; 9] {
-        let any_of = |wanted: &HashSet<&str>, values: &[&str]| {
-            wanted.is_empty()
-                || (values.is_empty() && wanted.contains(""))
-                || values.iter().any(|value| wanted.contains(value))
-        };
-        let filters = self.filters;
+    fn keeps(&self, records: &Records, record: &Record) -> bool {
+        if !self.file_passes(records, record).iter().all(|&ok| ok) { return false; }
+        if !self.filters.keywords.is_empty() && !self.words_match(records.keywords(record)) { return false; }
+        let mut matches = false;
+        records.visit_rows(record, |row| matches |= self.row_passes(row).iter().all(|&ok| ok));
+        matches
+    }
+
+    fn row_passes(&self, [species, id, count, sex, stage, behavior]: [&str; 6]) -> [bool; 6] {
+        let f = self.filters;
+        let any = |wanted: &[String], value: &str| wanted.is_empty() ||
+            value.split('|').any(|v| wanted.iter().any(|w| v.trim().eq_ignore_ascii_case(w)));
         [
-            any_of(&self.species, species),
-            any_of(&self.individuals, individuals),
-            filters.ratings.is_empty() || filters.ratings.contains(&rating_bucket(record.current.rating)),
+            self.species.is_empty() || self.species.contains(species),
+            self.individuals.is_empty() || self.individuals.contains(id),
+            (f.min_count.is_none() && f.max_count.is_none()) || count.trim().parse::<u32>()
+                .is_ok_and(|n| f.min_count.is_none_or(|min| n >= min) && f.max_count.is_none_or(|max| n <= max)),
+            any(&f.sex, sex), any(&f.life_stage, stage), any(&f.behavior, behavior),
+        ]
+    }
+
+    fn file_passes(&self, records: &Records, record: &Record) -> [bool; 9] {
+        let f = self.filters;
+        [
+            f.ratings.is_empty() || f.ratings.contains(&rating_bucket(record.current.rating)),
             self.deployments.is_empty() || self.deployments.contains(record.deployment.as_str()),
             self.folders.is_empty() || self.folders.contains(record.folder.as_str()),
-            filters.video.is_none_or(|video| video == record.video),
-            in_range(&record.datetime, &filters.from, &filters.to),
-            in_hours(&record.datetime, &filters.time_from, &filters.time_to),
-            !filters.changed || record.changed(),
+            f.video.is_none_or(|video| video == record.video),
+            in_range(&record.datetime, &f.from, &f.to),
+            in_hours(&record.datetime, &f.time_from, &f.time_to),
+            !f.changed || record.changed(),
+            f.has_note.is_none_or(|present| present == record.current.description.is_some()),
+            self.text.is_empty() || records.notes(record).any(|note| note.to_lowercase().contains(&self.text)),
         ]
     }
 }
-
 /// `yyyy-mm-dd` from a datetime written with `-`, `/` or `:` between the date
 /// parts; None when it is not one.
 pub fn date_of(datetime: &str) -> Option<String> {
@@ -638,6 +736,12 @@ fn natural(a: &str, b: &str) -> Ordering {
 /// many files every filter keeps and how many of those are changed.
 #[derive(Default, Serialize)]
 pub struct Counts {
+    pub has_notes: bool,
+    pub has_counts: bool,
+    pub keywords: Vec<(String, usize)>,
+    pub sex: Vec<(String, usize)>,
+    pub life_stage: Vec<(String, usize)>,
+    pub behavior: Vec<(String, usize)>,
     pub total: usize,
     pub changed: usize,
     pub species: Vec<(String, usize)>,

@@ -84,10 +84,11 @@ const SUITES = [
     ["highlight", "highlight-e2e.mjs", ["bridge"], () => [P(), B()], 11],
     ["mfilter", "mfilter-e2e.mjs", ["bridge"], () => [P(), B()], 13],
     ["nav", "nav-e2e.mjs", ["bridge"], () => [P(), B()], 17],
-    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 16],
+    ["writeback-ui", "writeback-e2e.mjs", [], () => [P()], 24],
     ["save", "save-e2e.mjs", ["bridge"], () => [P(), B(), join(OUT, "save")], 11],
     ["select", "select-e2e.mjs", ["bridge"], () => [P(), B()], 10],
-    ["viewer-side", "viewer-side-e2e.mjs", ["bridge"], () => [P(), B()], 5],
+    ["viewer-perf", "viewer-perf.mjs", [], () => [P()], 1],
+    ["viewer-side", "viewer-side-e2e.mjs", ["bridge"], () => [P(), B()], 9],
 ].map(([name, file, needs, argv, expect]) => ({ name, file, needs, argv, expect, cwd: E2E }));
 
 // Checks that need no browser: the page's modules, run by node. Their counts
@@ -260,6 +261,7 @@ async function check(suite) {
     const started = Date.now();
     const { out, code, signal } = await run(suite);
     const lines = out.split("\n");
+    for (const line of lines) if (line.startsWith("timing ms ")) console.log("      " + line);
     const ok = lines.filter((l) => l.startsWith("ok")).length;
     const fails = lines.filter((l) => l.startsWith("FAIL"));
     const seconds = `${Math.round((Date.now() - started) / 1000)} s`;

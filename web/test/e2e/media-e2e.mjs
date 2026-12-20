@@ -161,10 +161,10 @@ await key("ArrowRight");
 await until(`document.querySelector(".rv-viewer-name").textContent !== ${JSON.stringify(name1)} && document.querySelector("#review-viewer-media img")?.naturalWidth > 0`, 10000);
 check("→ steps to the next file", true, `${name1.trim()} → ${(await ev(`document.querySelector(".rv-viewer-name").textContent`)).trim()}`);
 await key("4");
-check("rating in the viewer", await ev(`document.querySelectorAll("#review-viewer-side .rv-star.is-on").length === 4`) && (await ev(`document.querySelector("#review-summary").textContent`)).includes("1 changed"));
+check("rating in the viewer", await ev(`document.querySelectorAll("#review-viewer-side .rv-star.is-on").length === 4 && !document.querySelector(".rv-viewer-name .tag").hidden`));
 await key("Escape");
 check("Esc closes the viewer", await ev(`document.querySelector("#review-viewer").classList.contains("hidden")`));
-check("the rated tile shows it", await ev(`document.querySelector('#review-grid .rv-tile[data-pos="3"] .rv-tile-sub')?.textContent.includes("edited")`));
+check("the summary and rated tile show the change on close", (await ev(`document.querySelector("#review-summary").textContent`)).includes("1 changed") && await ev(`document.querySelector('#review-grid .rv-tile[data-pos="3"] .rv-tile-sub')?.textContent.includes("edited")`));
 
 
 // A real double-click (through Chrome's input pipeline) opens the viewer.

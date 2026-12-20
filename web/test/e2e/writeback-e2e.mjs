@@ -299,7 +299,7 @@ try {
     assert.ok(await ev('document.activeElement.classList.contains("rv-add-input")'));
     await escape();
     assert.ok(await ev('q("#review-viewer").open && !q(".rv-add-input")'));
-    await ev(`act("next"); q(".rv-description").focus(); typeNote("unfinished")`);
+    await ev(`act("next"); q("[data-panel=notes]").open = true; q(".rv-description").focus(); typeNote("unfinished")`);
     assert.ok(await ev(`!document.activeElement.dispatchEvent(new KeyboardEvent("keydown",
         { key: "Escape", isComposing: true, bubbles: true, cancelable: true })) && document.activeElement.matches(".rv-description")`));
     await escape();
@@ -328,6 +328,152 @@ try {
     await ev('act("close")');
     assert.ok(await ev('!q("#review-viewer").open && !document.documentElement.classList.contains("rv-viewer-open")'));
     console.log("ok    invalid counts stay editable and failed storage is visible inside and outside viewer");
+
+    table = "/survey/tags_film.csv";
+    tableCsv = ["path,species,rating,description,behavior,datetime",
+        a + ",Fox,5,#den by river,marking,2026-01-01",
+        ...Array.from({ length: 80 }, (_, i) => "/survey/frame" + i + ".jpg,,2,,,2026-01-02")].join("\n");
+    await send("Page.reload", {});
+    await until(() => ev('document.querySelector("#review-summary")?.textContent.includes("81")'));
+    await ev(`window.q = s => document.querySelector(s);
+        window.key = (el,key,shiftKey=false) => el.dispatchEvent(new KeyboardEvent("keydown",
+            { key, ctrlKey:true, shiftKey, bubbles:true, cancelable:true }));
+        window.viewer = () => q("#review-list .rv-time").dispatchEvent(new MouseEvent("dblclick", {bubbles:true}));
+        q('[data-view="table"]').click(); viewer()`);
+    await until(() => ev(`!!q('[data-frame="2"]')`));
+    assert.ok(await ev('document.querySelectorAll("[data-frame]").length < 30'));
+    await ev(`q("[data-panel=view]").open = true; q(".rv-position").value = "left"; q(".rv-position").dispatchEvent(new Event("change",{bubbles:true}))`);
+    await until(() => ev(`!!q('[data-frame="2"]')`));
+    assert.ok(await ev('q("#rv-film").getBoundingClientRect().right <= q("#review-viewer-media").getBoundingClientRect().left'));
+    console.log("ok    virtual filmstrip moves left and limits rendered thumbnails");
+
+    assert.ok(await ev('key(q(".rv-description"),"c") && key(q(".rv-words"),"v")'));
+    await ev(`q(".rv-words").value="wet|Wet|winter"; q(".rv-words").dispatchEvent(new Event("change",{bubbles:true}));
+        window.getSelection().removeAllRanges()`);
+    assert.ok(await ev('!key(q("#review-viewer"),"c")'));
+    await ev(`for (const i of [1,2]) q('[data-frame="'+i+'"]').dispatchEvent(new MouseEvent("click",{ctrlKey:true,bubbles:true}))`);
+    assert.ok(await ev('!key(q("#review-viewer"),"v",true) && q("#rv-paste").open && !q("#rv-paste input[value=rating]").checked'));
+    await ev('q("#rv-paste [type=submit]").click()');
+    await ev(`q('[data-frame="1"]').click()`);
+    assert.ok(await ev('q(".rv-keyword-chips").textContent === "Wet ×winter ×" && q(".rv-description").value === "#den by river"'));
+    await ev('key(q("#review-viewer"),"z")');
+    assert.ok(await ev('!q(".rv-keyword-chips").textContent && !q(".rv-description").value'));
+    console.log("ok    text clipboard stays native and selective filmstrip paste undoes as one edit");
+
+    await ev(`q("#review-viewer [data-action=close]").click();
+        q("[data-search=notes]").value = "RIVER";
+        q("[data-search=notes]").dispatchEvent(new Event("input", {bubbles:true}))`);
+    await until(() => ev('document.querySelectorAll("#review-list tbody tr").length === 1'));
+    await ev('q("[data-facet=keywords]").click(); q("[data-clear=text]").click()');
+    assert.ok(await ev('document.querySelectorAll("#review-list tbody tr").length === 1 && !!q("[data-clear=keywords]")'));
+    await ev('q("[data-clear=keywords]").click()');
+    assert.ok(await ev('document.querySelectorAll("#review-list tbody tr").length === 81'));
+    console.log("ok    note search and keyword chips narrow results and clear independently");
+
+    await ev(`q("#review-list [data-action=select]").click();
+        q("#review-batch [data-annotation=copy]").click();
+        q("#review-list [data-action=select-all]").click();
+        q("#review-batch [data-annotation=paste]").click()`);
+    assert.ok(await ev('q("#review-list tbody tr:last-child .rv-chips").textContent.includes("Fox")'));
+    assert.ok(await ev('q("#review-batch [role=status]").textContent.includes("80")'));
+    await ev('q("#review-undo").click()');
+    assert.ok(await ev('!q("#review-list tbody tr:last-child .rv-chips").textContent.includes("Fox")'));
+    console.log("ok    table paste skips the source and reverts all 80 targets together");
+
+    await ev(`viewer(); q("[data-panel=notes]").open = true;
+        q(".rv-words").value = "snow";
+        q(".rv-words").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter",bubbles:true}));
+        q("[data-remove-word]").click();
+        q("#review-viewer [data-annotation=copy]").click();
+        q("#review-viewer [data-action=next]").click();
+        window.typeNote = value => {
+            q(".rv-description").value = value;
+            q(".rv-description").dispatchEvent(new Event("input",{bubbles:true}));
+        };
+        typeNote("original"); q("[data-action=save-note]").click();
+        q(".rv-words").value = "old";
+        q(".rv-words").dispatchEvent(new Event("change",{bubbles:true}));
+        window.confirm = prompt => { window.overwritePrompt = prompt; return false; };
+        q("#review-viewer [data-annotation=paste]").click()`);
+    assert.match(await ev('window.overwritePrompt'), /Keywords|关键词/);
+    assert.match(await ev('window.overwritePrompt'), /Notes|备注/);
+    assert.ok(await ev('q(".rv-description").value === "original" && q(".rv-keyword-chips").textContent === "old ×"'));
+    console.log("ok    declining one field-level confirmation preserves both notes and keywords");
+
+    // Pause the neighbour read while navigating onto it. Thumbnail workers
+    // have their own fetch, so only full-size requests pass through this stub.
+    await ev(`window.actClose = () => q("#review-viewer [data-action=close]").click();
+        actClose();
+        window.reads = [];
+        window.livePhotos = new Set();
+        const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+        URL.createObjectURL = blob => {
+            const url = create(blob);
+            if (blob instanceof File) livePhotos.add(url);
+            return url;
+        };
+        URL.revokeObjectURL = url => { livePhotos.delete(url); revoke(url); };
+        const originalFetch = window.fetch;
+        const pixel = document.createElement("canvas").toDataURL();
+        window.fetch = async (url, options) => {
+            if (!String(url).includes("/test/media?")) return originalFetch(url, options);
+            reads.push(url);
+            if (reads.length === 2) await new Promise(resolve => window.resumePhoto = resolve);
+            if (reads.length === 3) await new Promise(resolve => window.resumeLate = resolve);
+            return originalFetch(pixel);
+        };
+        viewer()`);
+    await until(() => ev('!!window.resumePhoto'));
+    await ev('q("#review-viewer [data-action=next]").click(); resumePhoto()');
+    await until(() => ev('q("#review-viewer-media img")?.naturalWidth && reads.length >= 3'));
+    assert.equal(await ev('reads.filter(url => url === reads[1]).length'), 1);
+    await ev('actClose(); resumeLate()');
+    await until(() => ev('livePhotos.size === 0'));
+    await delay(100);
+    assert.equal(await ev('livePhotos.size'), 0);
+    console.log("ok    stepping onto a pending neighbour reuses the read and close releases full images");
+
+    table = "/survey/tags_continuous.csv";
+    tableCsv = ["path,species,keywords,datetime", a + ",Fox,rock,2026-01-01",
+        b + ",,,2026-01-02"].join("\n");
+    await send("Page.reload", {});
+    await until(() => ev('document.querySelectorAll("#review-list .rv-time").length === 2'));
+    await ev(`window.q = s => document.querySelector(s);
+        window.press = (key, ctrlKey = false) => document.body.dispatchEvent(
+            new KeyboardEvent("keydown", { key, ctrlKey, bubbles:true, cancelable:true }));
+        q("#review-list .rv-time").dispatchEvent(new MouseEvent("dblclick", {bubbles:true}));
+        q(".rv-words").focus()`);
+    await send("Input.insertText", {text:"半截草稿"});
+    const point = await ev(`(() => {
+        const chip = q("[data-remove-word]");
+        chip.scrollIntoView({block:"center"});
+        const rect = chip.getBoundingClientRect();
+        return {x:rect.left + rect.width / 2, y:rect.top + rect.height / 2};
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+        await send("Input.dispatchMouseEvent", {type, ...point, button:"left", clickCount:1});
+    }
+    const draft = await ev('q(".rv-words").value === "半截草稿" && !q("[data-remove-word]")');
+    await ev(`q(".rv-words").value = "雪地脚印|Den|den";
+        q(".rv-words").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+        q("#review-viewer [data-action=next]").click()`);
+    const suggestions = await ev(`[...q("#rv-word-options").options].map(o=>o.value.toLowerCase())`);
+    assert.equal(draft, true);
+    assert.ok(suggestions.includes("雪地脚印"));
+    assert.equal(suggestions.filter(v => v === "den").length, 1);
+    console.log("ok    removing a chip preserves uncommitted text and new keywords follow navigation");
+
+    await ev(`q("#review-viewer [data-action=close]").click();
+        q("#review-list .rv-time").click(); press("Escape"); press("c",true)`);
+    const copyStatus = await ev('q("#review-batch.is-empty [role=status]")?.textContent');
+    await ev('press("ArrowDown"); press("Escape"); press("v",true)');
+    const pasteStatus = await ev('q("#review-batch.is-empty [role=status]")?.textContent');
+    await ev('q("#review-list .rv-time").click(); press("c",true)');
+    const fullTitle = await ev('q("#review-batch [role=status]").title === q("#review-batch [role=status]").textContent');
+    assert.ok(copyStatus?.includes("a.jpg"));
+    assert.ok(pasteStatus?.includes("1"));
+    assert.equal(fullTitle, true);
+    console.log("ok    focused-only clipboard actions report results and selected status has a full title");
 } finally {
     releaseApply();
     releaseTable();

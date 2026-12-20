@@ -42,7 +42,8 @@ The synthetic quality and writeback-ui browser suites run from the repository
 alone. The writeback suite starts a temporary HTTP endpoint and checks the
 actual requests for legacy and batch sessions, including a 156-file submission,
 partial failure, edits during a request, retry, disconnect and undo. It also checks
-batch species edits, restored notes, per-row attributes and CSV-only export. It does
+batch species edits, restored notes, per-row attributes, CSV-only export,
+keyword and note filters, filmstrip navigation and annotation paste with undo. It does
 not write real XMP files. Run `node web/test/run.mjs --no-native writeback writeback-ui`
 to check both the receipt parser and the browser workflow.
 The expected counts for data-dependent tests are for the tables named in the
@@ -113,3 +114,31 @@ Things that cost time before:
   live site's `Referer` to those requests through the `Fetch` domain.
 - Chrome writes a download to an absolute path only; a relative one lands in
   the directory the browser was started from.
+
+### Media model performance
+
+After rebuilding the release review WASM, run `node web/test/review-perf.mjs`
+from the repository root. This optional benchmark uses synthetic rows only.
+It reports model timings, history size and WASM memory, without DOM rendering
+or browser storage. See [the reference measurements](../../docs/media-annotation.md).
+
+### Viewer interaction benchmark
+
+Run `node web/test/run.mjs --no-native viewer-perf writeback-ui` with the
+review WASM built. No private dataset is needed. The browser test creates
+50,000 records, attaches 48 in-memory files using the same 1280 × 720 JPEG,
+and edits 30 consecutive photos. The timings include real click handlers,
+WASM edits and synchronous browser storage. The checks require in-place
+ratings, a stable background filter panel and 30 correct ratings and notes
+in the table after closing. The timing values have no pass/fail thresholds.
+
+- `rate` and `saveAndNext` measure synchronous work in milliseconds.
+- `toDecode` starts at the same click as `saveAndNext` and waits for the next
+  image using animation-frame polling and `decode()`. It includes frame
+  scheduling. Do not add the two times together.
+- `close` measures one synchronous close, including the deferred refresh.
+- The output pairs are median and p95. Compare on the same browser and
+  hardware. These timings do not measure real disk, network or video latency.
+
+The writeback UI suite also delays a full-size photo read across navigation
+and another across close. It verifies request reuse and object URL cleanup.

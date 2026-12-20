@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "serval-charton-web"
-version = "1.2.0-rc.2"
+version = "1.2.0-rc.3"
 dependencies = [
  "anyhow",
  "charton",

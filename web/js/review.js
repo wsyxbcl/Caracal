@@ -1,3 +1,4 @@
+import { renderFilters } from "./review-filters.js";
 // Review: filter the files of a table, correct ratings, species and
 // individuals, and export a table for `serval xmp write`. The model is the
 // caracal-review wasm (review/ in the repo), loaded with this module, so the
@@ -8,10 +9,12 @@ import { clearError, showError } from "./errors.js";
 import { currentLang, t } from "./i18n.js";
 import * as media from "./media.js";
 import { invalidateWriteback, renderWriteback } from "./review-writeback.js";
-import { VirtualGrid } from "./review-grid.js";
+import { snapshot, pasteOptions } from "./review-clipboard.js";
+import { Filmstrip, VirtualGrid } from "./review-grid.js";
 import { escAttr, escHtml } from "./util.js";
 
 const PAGE_SIZE = 100;
+const WORD_SUGGESTIONS = 100;
 const STORAGE_PREFIX = "caracal.review.v1:";
 const VIEW_KEY = "caracal.review.view";
 // Grid tiles: the narrowest a tile gets, the gap between them, and the height
@@ -79,9 +82,6 @@ let editor = null; // { index, field } of an open "add" box
 let facetLists = {}; // facet -> values, in the order shown
 let facetQuery = {}; // facet -> search text
 let facetOpen = {}; // facet -> true when its long list shows every value
-// A long list shows its first values (and any ticked) until asked for all,
-// so the filters scroll as one column, not a list inside a list.
-const FACET_SHOWN = 8;
 let wired = false;
 let view = readView(); // "grid" | "table"
 let grid = null; // VirtualGrid
@@ -94,7 +94,7 @@ let videoSpeed = 1;
 let observationsOpen = false;
 let storageFailed = false;
 let viewerToken = 0; // a newer file in the viewer makes older loads stale
-const viewerUrls = new Map(); // media path -> object URL, the viewer's file and neighbours
+const viewerUrls = new Map(); // media path -> pending or resolved URL for the viewer and neighbours
 let link = null; // the media source to reuse for the next table: { kind, handle | files, label }
 let mediaReport = null; // what the status line says about the media
 let pickerOpen = false;
@@ -115,6 +115,8 @@ function readView() {
 
 function noFilters() {
     return {
+        text: "", has_note: null, keywords: [],
+        sex: [], life_stage: [], behavior: [], min_count: null, max_count: null,
         species: [],
         individuals: [],
         ratings: [],
@@ -159,8 +161,15 @@ export async function open(nextTable) {
         }
         buildMs = Math.round(performance.now() - t0);
         table = nextTable;
+        editStorageKey = storageKey();
+        clipboard = null;
+        clearTimeout(searchTimer);
         videoSpeed = 1;
         observationsOpen = false;
+        viewerPanels.clear();
+        viewerPanels.add("notes");
+        facetQuery = {};
+        facetOpen = {};
         storageFailed = false;
         tagRequest++;
         importedTags.clear();
@@ -215,7 +224,7 @@ function build(edits, next = null) {
         const restored = session.edit_count();
         if (dropped || (restored && !edits.length)) {
             note = { kind: dropped ? "dropped" : "restored", n: dropped || restored,
-                checkXmp: table.source?.writeView && JSON.parse(saved).some(edit => !["description", "attribute"].includes(edit.op)) };
+                checkXmp: table.source?.writeView && JSON.parse(saved).some(edit => !["description", "attribute", "keywords"].includes(edit.op) && (edit.op !== "paste" || edit.snapshot.fields.some(f => ["rating", "individual", "species"].includes(f)))) };
         }
     }
     renderDatalists();
@@ -243,6 +252,7 @@ function message(error) {
 
 // The same table read again (name, size, and a hash of its first and last
 // 64 KiB) gets its edits back.
+let editStorageKey;
 function storageKey() {
     const bytes = table.bytes;
     let hash = 0x811c9dc5;
@@ -260,7 +270,7 @@ function storageKey() {
 
 function readSaved() {
     try {
-        return localStorage.getItem(storageKey());
+        return localStorage.getItem(editStorageKey);
     } catch {
         return null;
     }
@@ -270,9 +280,9 @@ function save() {
     invalidateWriteback(table);
     try {
         if (session.edit_count()) {
-            localStorage.setItem(storageKey(), session.edits_json());
+            localStorage.setItem(editStorageKey, session.edits_json());
         } else {
-            localStorage.removeItem(storageKey());
+            localStorage.removeItem(editStorageKey);
         }
         storageFailed = false;
     } catch {
@@ -323,13 +333,16 @@ function refresh() {
     render();
 }
 
-function render(keepViewer = false) {
+function render() {
     if (!session) return;
     el.empty.classList.add("hidden");
     el.body.classList.remove("hidden");
     const counts = JSON.parse(session.counts_json(JSON.stringify(filters)));
     renderSummary(counts);
-    renderFilters(counts);
+    document.getElementById("rv-word-options").innerHTML = counts.keywords.slice(0, WORD_SUGGESTIONS)
+        .map(([word]) => `<option value="${escAttr(word)}"></option>`).join("");
+    renderFilters(el.filters, filters, counts, JSON.parse(session.deployment_source_json()),
+        { facetLists, facetQuery, facetOpen }, fieldLabel, facetLabel);
     renderBatch();
     for (const button of el.views.querySelectorAll("[data-view]")) {
         button.setAttribute("aria-pressed", String(button.dataset.view === view));
@@ -342,9 +355,19 @@ function render(keepViewer = false) {
     } else {
         renderList();
     }
-    if (viewing !== null) {
-        if (keepViewer) el.viewerSide.querySelector(".rv-viewer-name .tag").hidden = !viewerRecord().changed;
-        else renderViewer();
+    if (viewing !== null) renderViewer();
+}
+
+function renderSaveStatus() {
+    el.undo.disabled = !session.edit_count();
+
+    const warning = document.getElementById("review-storage-warning");
+    warning.hidden = !storageFailed;
+    warning.textContent = storageFailed ? t("review", "storage_failed") : "";
+    const viewerWarning = el.viewerSide.querySelector(".rv-storage-warning");
+    if (viewerWarning) {
+        viewerWarning.hidden = warning.hidden;
+        viewerWarning.textContent = warning.textContent;
     }
 }
 
@@ -365,16 +388,7 @@ function renderSummary(counts) {
         button.textContent = t("review", "refresh", { n: fmt(stale) });
         el.summary.append(" · ", button);
     }
-    el.undo.disabled = !session.edit_count();
-
-    const warning = document.getElementById("review-storage-warning");
-    warning.hidden = !storageFailed;
-    warning.textContent = storageFailed ? t("review", "storage_failed") : "";
-    const viewerWarning = el.viewerSide.querySelector(".rv-storage-warning");
-    if (viewerWarning) {
-        viewerWarning.hidden = warning.hidden;
-        viewerWarning.textContent = warning.textContent;
-    }
+    renderSaveStatus();
     el.note.innerHTML = "";
     el.note.classList.toggle("hidden", !note);
     if (note) {
@@ -393,117 +407,145 @@ function renderSummary(counts) {
     }
 }
 
-function renderFilters(counts) {
-    const scrollTop = el.filters.scrollTop;
-    const source = JSON.parse(session.deployment_source_json());
-    const blocks = [];
+let searchTimer;
+const fieldLabel = field => observationFields.includes(field) ? t("observation", field) :
+    t("review", ({ individual: "col_individuals", changed: "changed_only", text: "description" })[field] || field);
+function facetLabel(field, value) {
+    return (field === "behavior" && knownBehaviors.has(value)) || observationChoices[field]?.includes(value)
+        ? t("observation", value) : value;
+}
 
-    blocks.push(`<div class="rv-filter-head">
-        <span class="rv-filter-title">${escHtml(t("review", "filters"))}</span>
-        <button type="button" class="link-button" data-action="clear-filters">${escHtml(t("review", "clear_filters"))}</button>
-    </div>`);
+let clipboard = null;
+let film;
+const filmTargets = new Set();
+const pasteDialog = document.getElementById("rv-paste");
 
-    const [photos, videos] = counts.media_types;
-    const types = [["all", null, photos + videos], ["photos", false, photos], ["videos", true, videos]];
-    blocks.push(`<fieldset class="rv-facet">
-        <legend>${escHtml(t("review", "media_type"))}</legend>
-        ${types.map(([key, value, n]) => `<label class="rv-check"><input type="radio" name="rv-media-type" data-action="media-type" value="${key}"${value === filters.video ? " checked" : ""}><span class="rv-check-label">${escHtml(t("review", key))}</span><span class="rv-count">${fmt(n)}</span></label>`).join("")}
-    </fieldset>`);
+function annotationTargets() {
+    if (viewing !== null) return filmTargets.size ? [...filmTargets] : [shown[viewing]];
+    return selected.size ? [...selected] : focus == null ? [] : [focus];
+}
 
-    // Ratings: one row per value.
-    const ratingRows = [];
-    for (let r = -1; r <= 5; r++) {
-        const n = counts.ratings[r + 1];
-        if (r === -1 && !n && !filters.ratings.includes(-1)) continue;
-        const label =
-            r === -1 ? t("review", "rating_rejected") : r === 0 ? t("review", "rating_none") : "★".repeat(r);
-        ratingRows.push(checkRow("ratings", String(r), label, n, filters.ratings.includes(r)));
-    }
-    blocks.push(`<fieldset class="rv-facet">
-        <legend>${escHtml(t("review", "rating"))}</legend>
-        ${ratingRows.join("")}
-    </fieldset>`);
+const iconPaths = {
+    prev: "M15 5l-7 7 7 7",
+    next: "M9 5l7 7-7 7",
+    close: "M6 6l12 12M18 6L6 18",
+    copy: "M9 9h11v12H9z M15 6V3H4v12h2",
+    paste: "M8 5H5v16h14V5h-3M9 3h6v4H9z M9 12h6M9 16h4",
+    choose: "M6 9l6 6 6-6",
+};
 
-    const facetSpecs = [
-        ["species", counts.species, t("review", "none_species")],
-        ["individuals", counts.individuals, t("review", "none_individual")],
-        ["deployments", counts.deployments, t("review", "none_deployment")],
-        ["folders", counts.folders, t("review", "none_deployment")],
-    ];
-    for (const [facet, values, none] of facetSpecs) {
-        // Nothing to choose between: a column with one value, or none at all.
-        // The deployment group stays while its path level can be changed, or
-        // a level that leaves one deployment could not be changed back.
-        const levelChoice = facet === "deployments" && !source.from_column && source.levels.length > 1;
-        if (values.length <= 1 && !filters[facet].length && !levelChoice) continue;
-        const query = (facetQuery[facet] || "").toLowerCase();
-        const visible = values.filter(([v]) => !query || v.toLowerCase().includes(query));
-        facetLists[facet] = visible.map(([v]) => v);
-        // A search shows every match; otherwise a long list is cut short.
-        const long = !query && visible.length > FACET_SHOWN + 2;
-        const rows = visible
-            .map(([v, n], i) => ({ v, n, i }))
-            .filter(({ v, i }) => !long || facetOpen[facet] || i < FACET_SHOWN || filters[facet].includes(v))
-            .map(({ v, n, i }) => checkRow(facet, String(i), v === "" ? none : v, n, filters[facet].includes(v), v === ""));
-        const more = long
-            ? `<button type="button" class="link-button rv-facet-more" data-action="facet-more" data-facet="${facet}">${escHtml(
-                  t("review", facetOpen[facet] ? "show_fewer" : "show_all", { n: visible.length.toLocaleString() }),
-              )}</button>`
-            : "";
-        const search =
-            values.length > 12
-                ? `<input type="search" class="rv-facet-search" data-search="${facet}" placeholder="${escAttr(t("review", "search"))}" value="${escAttr(facetQuery[facet] || "")}">`
-                : "";
-        const levelControl =
-            facet === "deployments" && !source.from_column && source.levels.length
-                ? `<select class="rv-level" data-action="level" aria-label="${escAttr(t("review", "level"))}" title="${escAttr(t("review", "level"))}">
-                    ${source.levels.map((name, i) => `<option value="${i + 1}"${source.level === i + 1 ? " selected" : ""}>${escHtml(t("review", "level_option", { n: i + 1, name }))}</option>`).join("")}
-                   </select>`
-                : "";
-        blocks.push(`<fieldset class="rv-facet">
-            <legend>${escHtml(t("review", facet))}</legend>
-            ${levelControl}${search}
-            <div class="rv-facet-list" data-list="${facet}">${rows.join("")}</div>${more}
-        </fieldset>`);
-    }
+function viewerIcon(name) {
+    return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${iconPaths[name]}"/></svg>`;
+}
 
-    blocks.push(`<fieldset class="rv-facet">
-        <legend>${escHtml(t("review", "date"))}</legend>
-        <div class="rv-dates">
-            <label>${escHtml(t("review", "date_from"))}<input type="date" data-date="from" value="${escAttr(filters.from)}"></label>
-            <label>${escHtml(t("review", "date_to"))}<input type="date" data-date="to" value="${escAttr(filters.to)}"></label>
-        </div>
-    </fieldset>`);
-    const overnight = filters.time_from && filters.time_to && filters.time_from > filters.time_to;
-    blocks.push(`<fieldset class="rv-facet">
-        <legend>${escHtml(t("review", "time_of_day"))}</legend>
-        <div class="rv-dates">
-            <label>${escHtml(t("review", "date_from"))}<input type="time" data-date="time_from" value="${escAttr(filters.time_from)}"></label>
-            <label>${escHtml(t("review", "date_to"))}<input type="time" data-date="time_to" value="${escAttr(filters.time_to)}"></label>
-        </div>
-        ${overnight ? `<p class="rv-facet-note">${escHtml(t("review", "time_overnight"))}</p>` : ""}
-    </fieldset>`);
-    blocks.push(`<label class="checkbox-inline rv-changed-only">
-        <input type="checkbox" data-action="changed-only"${filters.changed ? " checked" : ""}>
-        ${escHtml(t("review", "changed_only"))}
-    </label>`);
+function annotationTools() {
+    const set = viewing === null ? selected : filmTargets;
+    let n = set.size || (viewing !== null || focus !== null ? 1 : 0);
+    if (n > 1 && set.has(clipboard?.index)) n--;
+    const button = (op, label, disabled = false) => {
+        const icon = op === "choose" || (viewing !== null && op !== "clear");
+        return `<button type="button" class="secondary" data-annotation="${op}" title="${escAttr(label)}"
+            aria-label="${escAttr(label)}" ${disabled ? "disabled" : ""}>${icon ? viewerIcon(op) : ""}${op === "choose" ? "" : escHtml(label)}</button>`;
+    };
+    const multiple = viewing !== null && filmTargets.size;
+    const pasteLabel = t("review", n > 1 || multiple ? "targets" : "paste_labels", { n: fmt(n) });
+    return button("copy", t("review", "copy_labels"), viewing === null && (selected.size > 1 || n !== 1)) +
+        (clipboard?.data.fields.length ? `<span class="rv-paste-actions">${button("paste", pasteLabel)}${button("choose", t("review", "choose_labels"))}</span>` : "") +
+        (multiple ? button("clear", t("review", "clear_selection")) : "") +
+        `<span class="rv-hint" role="status" title="${escAttr(clipboard?.status ?? "")}">${escHtml(clipboard?.status ?? "")}</span>`;
+}
 
-    const active = document.activeElement?.dataset?.search;
-    el.filters.innerHTML = blocks.join("");
-    el.filters.scrollTop = scrollTop;
-    if (active) {
-        const input = el.filters.querySelector(`[data-search="${active}"]`);
-        input?.focus({ preventScroll: true });
-        input?.setSelectionRange(input.value.length, input.value.length);
+function refreshTools() {
+    const tools = (viewing === null ? el.batch : el.viewerSide).querySelector("[data-tools]");
+    if (tools) tools.innerHTML = annotationTools();
+    else if (viewing === null && clipboard) {
+        const status = el.batch.querySelector("[role=status]");
+        if (status) status.textContent = status.title = clipboard.status;
     }
 }
 
-function checkRow(facet, value, label, n, checked, muted = false) {
-    return `<label class="rv-check${muted ? " is-none" : ""}">
-        <input type="checkbox" data-facet="${facet}" data-value="${escAttr(value)}"${checked ? " checked" : ""}>
-        <span class="rv-check-label">${escHtml(label)}</span>
-        <span class="rv-count">${fmt(n)}</span>
-    </label>`;
+function annotate(op) {
+    if (op === "clear") {
+        filmTargets.clear();
+        updateFilm();
+        refreshTools();
+        return;
+    }
+    let targets = annotationTargets();
+    if (!targets.length || (viewing !== null && (!validCounts() || !saveNote()))) return;
+    if (op === "copy") {
+        if (viewing === null && targets.length !== 1) return;
+        const record = viewing !== null ? viewerRecord() : JSON.parse(session.records_json(Uint32Array.of(targets[0])))[0];
+        const data = snapshot(session, record, observationFields);
+        let status = t("review", data.fields.length ? "copied_labels" : "empty_labels", { name: record.name });
+        if (record.description_conflict) status += " · " + t("review", "skip_conflict");
+        clipboard = { data, status, index: record.index };
+        refreshTools();
+        return;
+    }
+    if (!clipboard?.data.fields.length) return;
+    if (targets.length > 1) targets = targets.filter(i => i !== clipboard.index);
+    const data = clipboard.data;
+    const apply = fields => {
+        el.viewerSide.querySelector(".rv-edit-error")?.replaceChildren();
+        el.batch.querySelector(".rv-batch-error")?.replaceChildren();
+        const files = [];
+        for (let i = 0; i < targets.length; i += 512) {
+            files.push(...mediaOf(targets.slice(i, i + 512)));
+        }
+        const change = { op: "paste", files, snapshot: { ...data, fields } };
+        let plan;
+        try {
+            plan = JSON.parse(session.paste_plan_json(JSON.stringify(change)));
+        } catch (error) {
+            editError(error);
+            return;
+        }
+        if (plan.conflicts) {
+            const lines = Object.entries(plan.fields).map(([field, n]) => fieldLabel(field) + "  " + fmt(n));
+            const prompt = t("review", "overwrite_labels", { n: fmt(plan.conflicts), total: fmt(plan.changed) });
+            if (!window.confirm([prompt, "", ...lines].join("\n"))) return;
+        }
+        if (!plan.changed || edit(change)) {
+            clipboard.status = t("review", plan.changed ? "pasted_labels" : "batch_no_match", { n: fmt(plan.changed) });
+            refreshTools();
+        }
+    };
+    const defaults = data.fields.filter(f => f !== "rating");
+    if (op === "choose" || !defaults.length) pasteOptions(pasteDialog, data.fields, fieldLabel, fmt(targets.length), apply);
+    else apply(defaults);
+}
+
+function updateFilm() {
+    film.update(shown.length, viewing, filmTargets);
+}
+
+function wireAnnotations() {
+    const root = document.getElementById("rv-film");
+    film = new Filmstrip(root, (start, end) =>
+        JSON.parse(session.records_json(Uint32Array.from(shown.slice(start, end)))), thumbHtml,
+        (paths, ready) => media.want(paths, thumbWidth(), ready));
+    film.clear();
+    el.section.addEventListener("click", event => {
+        const action = event.target.closest("[data-annotation]");
+        if (action) annotate(action.dataset.annotation);
+    });
+    root.onclick = event => {
+        const button = event.target.closest("[data-frame]");
+        if (!button) return;
+        const pos = Number(button.dataset.frame);
+        if (event.shiftKey) {
+            if (!event.ctrlKey && !event.metaKey) filmTargets.clear();
+            for (let i = Math.min(viewing, pos); i <= Math.max(viewing, pos); i++) filmTargets.add(shown[i]);
+        } else if (event.ctrlKey || event.metaKey) {
+            if (!filmTargets.delete(shown[pos])) filmTargets.add(shown[pos]);
+        } else {
+            stepViewer(pos - viewing);
+            return;
+        }
+        updateFilm();
+        refreshTools();
+    };
 }
 
 function renderBatch() {
@@ -514,24 +556,28 @@ function renderBatch() {
     // survives the next click.
     if (!selected.size) {
         el.batch.classList.add("is-empty");
-        el.batch.textContent = t("review", "none_selected");
+        el.batch.innerHTML = `<span role="status">${escHtml(t("review", "none_selected"))}</span>`;
         return;
     }
     const count = t("review", "selected", { n: fmt(selected.size) });
     if (!el.batch.classList.contains("is-empty") && el.batch.dataset.lang === currentLang) {
         el.batch.querySelector(".rv-batch-error").textContent = "";
         el.batch.querySelector(".rv-batch-count").textContent = count;
+        if (viewing === null) refreshTools();
         return;
     }
     el.batch.classList.remove("is-empty");
     el.batch.dataset.lang = currentLang;
     el.batch.innerHTML = `
         <span class="rv-batch-count">${escHtml(count)}</span>
+        <span class="rv-tools" data-tools>${annotationTools()}</span>
         <span class="rv-batch-group">
             <span class="rv-batch-label">${escHtml(t("review", "batch_rate"))}</span>
             ${[0, 1, 2, 3, 4, 5].map((r) => `<button type="button" class="secondary rv-batch-rate" data-action="batch-rate" data-value="${r}">${r === 0 ? escHtml(t("review", "rating_none")) : r}</button>`).join("")}
         </span>
-        <span class="rv-batch-group">
+        <details class="rv-species-actions">
+            <summary>${fieldLabel("col_species")}</summary>
+            <span class="rv-batch-group">
             <select class="rv-batch-op" aria-label="${escAttr(t("review", "col_species"))}">
                 <option value="add_species">${escHtml(t("review", "batch_add_species"))}</option>
                 <option value="rename_species">${escHtml(t("review", "batch_replace"))}</option>
@@ -540,7 +586,8 @@ function renderBatch() {
             <input class="rv-batch-from" hidden list="rv-values-species" placeholder="${escAttr(t("review", "batch_from"))}" aria-label="${escAttr(t("review", "batch_from"))}">
             <input class="rv-batch-species" list="rv-values-species" placeholder="${escAttr(t("review", "col_species"))}" aria-label="${escAttr(t("review", "col_species"))}">
             <button type="button" class="secondary" data-action="batch-species">${escHtml(t("review", "apply"))}</button>
-        </span>
+            </span>
+        </details>
         <button type="button" class="link-button" data-action="clear-selection">${escHtml(t("review", "clear_selection"))}</button>
         <div class="rv-batch-error" role="alert"></div>`;
 }
@@ -1051,7 +1098,7 @@ function thumbHtml(record) {
 }
 
 function wantThumbs([from, to], [aheadFrom, aheadTo]) {
-    if (!media.linked()) return;
+    if (viewing !== null || !media.linked()) return;
     const indices = shown.slice(from, aheadTo);
     if (!indices.length) return;
     const paths = JSON.parse(session.records_json(Uint32Array.from(indices))).map((r) => r.media);
@@ -1132,9 +1179,9 @@ function markSelection() {
 
 // The files only (rows or tiles, and the viewer), not the filters.
 function renderItems() {
-    if (view === "grid") renderGrid();
-    else renderList();
     if (viewing !== null) renderViewer();
+    else if (view === "grid") renderGrid();
+    else renderList();
 }
 
 // ---- hover to play --------------------------------------------------------------
@@ -1223,17 +1270,20 @@ function stopViewerMedia() {
 }
 
 function openViewer(pos) {
+    clearTimeout(searchTimer);
     if (pos < 0 || pos >= shown.length) return;
     stopHover();
+    media.want([], thumbWidth(), film.schedule);
     viewing = pos;
     focus = shown[pos];
     anchor = focus;
     editor = null;
     el.viewer.classList.remove("hidden");
     document.documentElement.classList.add("rv-viewer-open");
-    renderViewer();
+    const record = viewerRecord();
+    renderViewer(record);
     if (!el.viewer.open) el.viewer.showModal();
-    showViewerMedia();
+    showViewerMedia(record);
 }
 
 /// Leaving the tab closes the viewer, which would otherwise keep the page from
@@ -1243,6 +1293,10 @@ export function leave() {
 }
 
 function dismissViewer() {
+    pasteDialog.close();
+    film.clear();
+    media.want([], thumbWidth(), film.schedule);
+    filmTargets.clear();
     noteDraft = null;
     viewing = null;
     viewerToken++;
@@ -1265,6 +1319,7 @@ function closeViewer() {
     if (viewing === null) return true;
     if (!validCounts() || !saveNote()) return false;
     dismissViewer();
+    // Recount once, keeping the current order even when edits no longer match.
     render();
     if (view === "grid") grid?.reveal(shown.indexOf(focus));
     return true;
@@ -1274,12 +1329,14 @@ function stepViewer(delta) {
     if (viewing === null) return;
     const next = Math.max(0, Math.min(shown.length - 1, viewing + delta));
     if (next === viewing || !validCounts() || !saveNote()) return;
+    filmTargets.clear();
     viewing = next;
     focus = shown[next];
     anchor = focus;
     editor = null;
-    renderViewer();
-    showViewerMedia();
+    const record = viewerRecord();
+    renderViewer(record);
+    showViewerMedia(record);
 }
 
 function viewerRecord() {
@@ -1312,7 +1369,7 @@ function behaviorInputs(value) {
 function observationPanel(record) {
     if (!record.species.length) return "";
     const open = observationsOpen;
-    return `<details class="rv-observations" ${open ? "open" : ""}><summary>${obsLabel("title")}</summary>
+    return `<details class="rv-observations" ${open ? "open" : ""}><summary>${obsLabel("title")} <small title="${escAttr(t("review", "export_changed_hint"))}">CSV</small></summary>
         ${open ? observationControls(record.index) : ""}</details>`;
 }
 
@@ -1380,19 +1437,56 @@ function changeObservation(control) {
     } else control.defaultValue = control.value = value;
 }
 
-function renderViewer() {
-    if (viewing === null) return;
+const viewerPanels = new Set();
+
+function keywordChips(words) {
+    return words.split("|").filter(Boolean).map((word, i) =>
+        `<button type="button" class="secondary" data-remove-word="${i}">${escHtml(word)} ×</button>`
+    ).join("");
+}
+
+function changeKeywords(input, remove = null) {
     const record = viewerRecord();
+    const current = record.keywords ?? "";
+    const words = new Map();
+    for (const [i, word] of current.split("|").entries()) {
+        if (word && i !== remove) words.set(word.toLowerCase(), word);
+    }
+    const additions = remove === null ? input.value.split("|").map(v => v.trim()).filter(Boolean) : [];
+    for (const word of additions) words.set(word.toLowerCase(), word);
+    const text = [...words.values()].join("|");
+    if (text !== current && !edit({ op: "keywords", files: [record.media], text })) return;
+    if (remove === null) {
+        input.value = "";
+        // Keep the current session's suggestions useful without recounting the table.
+        const list = document.getElementById("rv-word-options");
+        const known = new Set(Array.from(list.options, option => option.value.toLowerCase()));
+        for (const key of new Set(additions.map(word => word.toLowerCase()))) {
+            if (known.has(key)) continue;
+            list.prepend(new Option(words.get(key), words.get(key)));
+            if (list.options.length > WORD_SUGGESTIONS) list.lastElementChild.remove();
+        }
+    }
+    el.viewerSide.querySelector(".rv-keyword-chips").innerHTML = keywordChips(text);
+    el.viewerSide.querySelector(".rv-has-note").hidden = !text && !record.description;
+}
+
+
+function renderViewer(record = viewerRecord()) {
     const row = (label, value) =>
         `<div class="rv-viewer-row"><span class="rv-viewer-label">${escHtml(label)}</span>${value}</div>`;
+    updateFilm();
+    const nav = (action, disabled = false) => {
+        const label = escAttr(t("review", "viewer_" + action));
+        return `<button type="button" class="secondary" data-action="${action}" aria-label="${label}" title="${label}"${disabled ? " disabled" : ""}>${viewerIcon(action)}</button>`;
+    };
+    const position = t("review", "viewer_pos", { n: fmt(viewing + 1), total: fmt(shown.length) });
     el.viewerSide.innerHTML = `
         <div class="rv-viewer-head">
-            <span class="rv-viewer-pos">${escHtml(t("review", "viewer_pos", { n: fmt(viewing + 1), total: fmt(shown.length) }))}</span>
-            <span class="rv-viewer-nav">
-                <button type="button" class="secondary" data-action="prev"${viewing === 0 ? " disabled" : ""}>${escHtml(t("review", "viewer_prev"))}</button>
-                <button type="button" class="secondary" data-action="next"${viewing === shown.length - 1 ? " disabled" : ""}>${escHtml(t("review", "viewer_next"))}</button>
-                <button type="button" class="secondary" data-action="close">${escHtml(t("review", "viewer_close"))}</button>
-            </span>
+            ${nav("prev", viewing === 0)}
+            <span class="rv-viewer-pos" title="${escAttr(position)}">${fmt(viewing + 1)} / ${fmt(shown.length)}</span>
+            ${nav("next", viewing === shown.length - 1)}
+            ${nav("close")}
         </div>
         <div class="rv-edit-error" role="alert"></div>
         <div class="rv-storage-warning rv-note" role="alert" ${storageFailed ? "" : "hidden"}>${storageFailed ? escHtml(t("review", "storage_failed")) : ""}</div>
@@ -1400,8 +1494,16 @@ function renderViewer() {
         <div class="rv-viewer-fields" data-i="${record.index}">
             ${row(t("review", "col_rating"), `<span class="rv-rating">${stars(record)}</span>`)}
             ${row(t("review", "col_species"), `<span class="rv-chips">${record.species.map((s) => chip("species", s, s)).join("")}${adder(record, "species")}</span>`)}
-            ${row(t("review", "col_individuals"), `<span class="rv-chips">${individualChips(record)}${adder(record, "individual")}</span>`)}
+            <div class="rv-tools" data-tools>${annotationTools()}</div>
+            <details class="rv-panel" data-panel="individuals" ${viewerPanels.has("individuals") ? "open" : ""}>
+                <summary>${fieldLabel("col_individuals")}
+                    <span class="rv-id-preview">${escHtml(record.individuals.join(", "))}</span>
+                </summary>
+                <div class="rv-chips">${individualChips(record)}${adder(record, "individual")}</div>
+            </details>
             ${observationPanel(record)}
+            <details class="rv-panel" data-panel="notes" ${viewerPanels.has("notes") || record.description_conflict || noteDraft ? "open" : ""}>
+                <summary>${fieldLabel("notes_words")} <span class="rv-has-note" ${record.description || record.keywords ? "" : "hidden"}></span> <small title="${escAttr(t("review", "export_changed_hint"))}">CSV</small></summary>
             ${row(t("review", "description"), `
                 <textarea class="rv-description" rows="2" aria-label="${escAttr(t("review", "description"))}" placeholder="${escAttr(t("review", "note_placeholder"))}"></textarea>
                 ${record.description_conflict ? `<span class="rv-hint">${escHtml(t("review", "note_conflict_hint"))}
@@ -1410,21 +1512,34 @@ function renderViewer() {
                     <button type="button" data-action="save-note">${escHtml(t("review", "apply"))}</button>
                     <button type="button" class="secondary" data-action="cancel-note">${escHtml(t("review", "note_cancel"))}</button>
                 </div>`)}
+            ${row(fieldLabel("keywords"), `<span class="rv-tools rv-keyword-chips">${keywordChips(record.keywords ?? "")}</span>
+                <input class="rv-words" type="text" list="rv-word-options" aria-label="${fieldLabel("keywords")}" placeholder="${escAttr(fieldLabel("keyword_hint"))}">`)}
+            </details>
             ${record.video ? row(t("review", "speed"), `<select class="rv-speed" aria-label="${escAttr(t("review", "speed"))}">${[...new Set([0.5, 1, 1.5, 2, 4, videoSpeed])].sort((a, b) => a - b).map(n => `<option value="${n}"${n === videoSpeed ? " selected" : ""}>${n}×</option>`).join("")}</select>`) : ""}
+            <details class="rv-panel" data-panel="info" ${viewerPanels.has("info") ? "open" : ""}>
+                <summary>${fieldLabel("file_info")}</summary>
             ${row(t("review", "col_time"), escHtml(record.datetime))}
             ${row(t("review", "col_deployment"), escHtml(record.deployment))}
             ${row(t("review", "folders"), escHtml(record.folder))}
             ${row(t("review", "path"), `<span class="rv-path">${escHtml(record.media)}</span> <button type="button" class="link-button" data-action="copy">${escHtml(t("review", "copy_path"))}</button>`)}
-        </div>
-        <p class="rv-hint">${escHtml(t("review", "viewer_keys"))}</p>`;
+            </details>
+            <details class="rv-panel" data-panel="view" ${viewerPanels.has("view") ? "open" : ""}>
+                <summary>${fieldLabel("view_options")}</summary>
+            <label>${fieldLabel("film")} <select class="rv-position">
+                ${["bottom", "left", "off"].map(p => `<option value="${p}" ${film.position === p ? "selected" : ""}>${fieldLabel(p)}</option>`).join("")}
+            </select></label>
+                <p class="rv-hint">${escHtml(t("review", "viewer_keys"))}</p>
+            </details>
+        </div>`;
+    document.getElementById("rv-film").title = fieldLabel("film_help");
     el.viewerSide.querySelector(".rv-description").value = noteDraft?.text ?? record.description ?? "";
     if (editor) el.viewerSide.querySelector(".rv-add-input")?.select();
 }
 
-async function showViewerMedia() {
+async function showViewerMedia(record) {
     const token = ++viewerToken;
     stopViewerMedia();
-    const record = viewerRecord();
+    const neighbours = viewerNeighbours(record.media);
     const note = (text, path = "") => {
         const box = document.createElement("div");
         box.className = "rv-viewer-note";
@@ -1456,7 +1571,7 @@ async function showViewerMedia() {
         else note(t("review", "media_error", { error: error.message }), record.media);
         return;
     }
-    if (token !== viewerToken) return;
+    if (!url || token !== viewerToken) return;
     if (record.video) {
         const video = document.createElement("video");
         video.controls = true;
@@ -1491,41 +1606,51 @@ async function showViewerMedia() {
         el.viewerMedia.replaceChildren(img);
         el.viewerMedia.dataset.name = record.name;
     }
-    preloadNeighbours(token);
+    preloadNeighbours(token, neighbours);
 }
 
-async function viewerUrl(path, video = false) {
-    let url = viewerUrls.get(path);
-    if (!url && video && media.urlOf(path)) {
-        // From Waxbill a clip streams from its URL, so seeking reads only what
-        // is shown; asking for its first byte says whether it is there.
-        await media.probe(path);
-        url = media.urlOf(path);
-        viewerUrls.set(path, url);
-    } else if (!url) {
-        url = URL.createObjectURL(await media.fileOf(path));
-        viewerUrls.set(path, url);
+// Store the pending read too. A click can reach a neighbour before its
+// preload finishes, especially when the source is a remote folder.
+function viewerUrl(path, video = false) {
+    const cached = viewerUrls.get(path);
+    if (cached) return cached;
+    const stream = video && media.urlOf(path);
+    const pending = (stream ? media.probe(path) : media.fileOf(path)).then(file => {
+        if (viewerUrls.get(path) !== pending) return null;
+        return stream || URL.createObjectURL(file);
+    }, error => {
+        if (viewerUrls.get(path) === pending) viewerUrls.delete(path);
+        throw error;
+    });
+    viewerUrls.set(path, pending);
+    return pending;
+}
+
+function clearViewerUrls(keep = new Set()) {
+    for (const [path, pending] of viewerUrls) {
+        if (keep.has(path)) continue;
+        viewerUrls.delete(path);
+        pending.then(url => {
+            if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+        }, () => {}); // The reader already handles missing files.
     }
-    return url;
 }
 
-// The files either side are read and decoded ahead, so stepping is instant.
-// Only those three are kept.
-async function preloadNeighbours(token) {
+function viewerNeighbours(currentPath) {
     const around = [viewing - 1, viewing + 1].filter((p) => p >= 0 && p < shown.length);
     const records = JSON.parse(session.records_json(Uint32Array.from(around.map((p) => shown[p]))));
-    const keep = new Set([viewerRecord().media, ...records.map((r) => r.media)]);
-    for (const [path, url] of viewerUrls) {
-        if (!keep.has(path)) {
-            URL.revokeObjectURL(url);
-            viewerUrls.delete(path);
-        }
-    }
+    clearViewerUrls(new Set([currentPath, ...records.map(r => r.media)]));
+    return records;
+}
+
+async function preloadNeighbours(token, records) {
     for (const record of records) {
-        if (token !== viewerToken || record.video) continue;
+        if (token !== viewerToken || record.video || viewerUrls.has(record.media)) continue;
         try {
+            const url = await viewerUrl(record.media);
+            if (!url || token !== viewerToken) return;
             const img = new Image();
-            img.src = await viewerUrl(record.media);
+            img.src = url;
             await img.decode();
         } catch {
             /* shown as an error when it is opened */
@@ -1533,30 +1658,55 @@ async function preloadNeighbours(token) {
     }
 }
 
-function clearViewerUrls() {
-    for (const url of viewerUrls.values()) URL.revokeObjectURL(url);
-    viewerUrls.clear();
-}
-
 // ---- edits --------------------------------------------------------------------
+
+function editError(error) {
+    const local = viewing !== null ? el.viewerSide.querySelector(".rv-edit-error") : el.batch.querySelector(".rv-batch-error");
+    if (local) local.textContent = message(error);
+    else showError(message(error));
+}
 
 function edit(change) {
     try {
         session.apply(JSON.stringify(change));
     } catch (error) {
-        if (viewing !== null) {
-            el.viewerSide.querySelector(".rv-edit-error").textContent = message(error);
-        } else showError(message(error));
+        editError(error);
         return false;
     }
     el.viewerSide.querySelector(".rv-edit-error")?.replaceChildren();
     clearError();
+    afterEdit(change.op);
+    return true;
+}
+
+// Save immediately. The modal owns interaction until closeViewer() refreshes
+// the background grid, facets, keyword suggestions and export controls.
+function afterEdit(op) {
     note = null;
     save();
-    if (change.op !== "attribute") renderDatalists();
-    // Preserve focus while moving between observation fields.
-    render(change.op === "attribute");
-    return true;
+    if (!["attribute", "keywords", "description", "rating"].includes(op)) renderDatalists();
+    if (viewing === null) return render();
+
+    renderSaveStatus();
+    const record = viewerRecord();
+    el.viewerSide.querySelector(".rv-viewer-name .tag").hidden = !record.changed;
+    // Attribute and keyword controls update in place in their own handlers.
+    if (op === "attribute" || op === "keywords") return;
+    if (op === "rating") {
+        const rating = el.viewerSide.querySelector(".rv-rating");
+        for (const star of rating.querySelectorAll(".rv-star")) {
+            star.classList.toggle("is-on", Number(star.dataset.value) <= record.rating);
+        }
+        rating.querySelector(".rv-rejected")?.remove();
+        return;
+    }
+    if (op === "description" && !el.viewerSide.querySelector('[data-action="unify-note"]')) {
+        el.viewerSide.querySelector(".rv-note-actions").hidden = true;
+        el.viewerSide.querySelector(".rv-description").value = record.description ?? "";
+        el.viewerSide.querySelector(".rv-has-note").hidden = !record.description && !record.keywords;
+        return;
+    }
+    renderViewer(record);
 }
 
 function mediaOf(indices) {
@@ -1582,11 +1732,11 @@ function commitEditor(box) {
     const { index, field, from } = editor;
     editor = null;
     if (!value || value === from) {
-        render();
+        renderItems();
         return;
     }
     if (!confirmNew(field, value)) {
-        render();
+        renderItems();
         return;
     }
     const files = mediaOf([index]);
@@ -1759,6 +1909,7 @@ function exportTable(scope, suffix) {
 // ---- events -------------------------------------------------------------------
 
 function wire() {
+    wireAnnotations();
     el.order.addEventListener("change", () => {
         order = el.order.value;
         page = 0;
@@ -1807,6 +1958,15 @@ function wire() {
         }
     });
 
+    document.getElementById("rv-active").onclick = event => {
+        const chip = event.target.closest("[data-clear]");
+        if (!chip) return;
+        const key = chip.dataset.clear;
+        if (Array.isArray(filters[key])) filters[key].splice(Number(chip.dataset.at), 1);
+        else filters[key] = noFilters()[key];
+        page = 0;
+        refresh();
+    };
     el.filters.addEventListener("change", (event) => {
         const target = event.target;
         if (target.dataset.facet) {
@@ -1816,6 +1976,11 @@ function wire() {
             const at = list.indexOf(value);
             if (target.checked && at < 0) list.push(value);
             if (!target.checked && at >= 0) list.splice(at, 1);
+        } else if (target.dataset.limit) {
+            if (!target.validity.valid) return target.reportValidity();
+            filters[target.dataset.limit] = target.value === "" ? null : Number(target.value);
+        } else if (target.dataset.action === "has-note") {
+            filters.has_note = [null, true, false][target.selectedIndex];
         } else if (target.dataset.action === "media-type") {
             filters.video = target.value === "all" ? null : target.value === "videos";
         } else if (target.dataset.date) {
@@ -1840,6 +2005,16 @@ function wire() {
     el.filters.addEventListener("input", (event) => {
         const facet = event.target.dataset.search;
         if (!facet) return;
+        if (facet === "notes") {
+            clearTimeout(searchTimer);
+            if (!event.isComposing) searchTimer = setTimeout(() => {
+                if (viewing !== null || !event.target.isConnected) return;
+                filters.text = event.target.value;
+                page = 0;
+                refresh();
+            }, 180);
+            return;
+        }
         facetQuery[facet] = event.target.value;
         render();
     });
@@ -1852,6 +2027,7 @@ function wire() {
             return;
         }
         if (button.dataset.action === "clear-filters") {
+            clearTimeout(searchTimer);
             filters = noFilters();
             facetQuery = {};
             facetOpen = {};
@@ -1973,6 +2149,12 @@ function wire() {
     });
     el.viewerSide.addEventListener("toggle", event => {
         const panel = event.target;
+        if (!panel.isConnected) return;
+        if (panel.dataset.panel) {
+            if (panel.open) viewerPanels.add(panel.dataset.panel);
+            else viewerPanels.delete(panel.dataset.panel);
+            return;
+        }
         if (!panel.matches(".rv-observations")) return;
         observationsOpen = panel.open;
         if (panel.open && panel.childElementCount === 1) {
@@ -1988,8 +2170,25 @@ function wire() {
         if (unify) unify.hidden = !!noteDraft;
         el.viewerSide.querySelector(".rv-note-actions").hidden = !noteDraft;
     });
+    // Keep focus on the draft. Otherwise blur commits the input before the
+    // chip receives its click and replaces the button under the pointer.
+    el.viewerSide.addEventListener("pointerdown", event => {
+        if (event.target.matches("[data-remove-word]") && document.activeElement?.matches(".rv-words")) {
+            event.preventDefault();
+        }
+    });
     el.viewerSide.addEventListener("change", event => {
         if (event.target.matches("input[data-field=count], select[data-field=behavior]")) return changeObservation(event.target);
+        if (event.target.matches(".rv-position")) {
+            film.move(event.target.value);
+            filmTargets.clear();
+            media.want([], thumbWidth(), film.schedule);
+            updateFilm();
+            refreshTools();
+            event.target.blur();
+            return;
+        }
+        if (event.target.matches(".rv-words")) return changeKeywords(event.target);
         if (!event.target.matches(".rv-speed")) return;
         videoSpeed = Number(event.target.value);
         const video = el.viewerMedia.querySelector("video");
@@ -1997,6 +2196,9 @@ function wire() {
         event.target.blur();
     });
     el.viewerSide.addEventListener("click", (event) => {
+        if (event.target.matches("[data-remove-word]")) {
+            return changeKeywords(el.viewerSide.querySelector(".rv-words"), Number(event.target.dataset.removeWord));
+        }
         if (event.target.matches("[data-remove-behavior], .rv-choices button")) return changeObservation(event.target);
         const control = event.target.closest("[data-action]");
         if (!control) return;
@@ -2018,6 +2220,15 @@ function wire() {
         // Escape belongs to the active editor before the native dialog.
         if (event.isComposing) {
             if (event.key === "Escape") event.preventDefault();
+            return;
+        }
+        if (event.target.matches(".rv-words") && ["Escape", "Enter"].includes(event.key)) {
+            event.preventDefault();
+            if (event.key === "Enter") changeKeywords(event.target);
+            else {
+                event.target.value = "";
+                event.target.blur();
+            }
             return;
         }
         if (event.key === "Escape" && event.target.matches(".rv-description")) {
@@ -2132,12 +2343,7 @@ async function copyPath(button) {
 
 function undo() {
     if (viewing !== null && !validCounts()) return;
-    if (session.undo()) {
-        note = null;
-        save();
-        renderDatalists();
-        render();
-    }
+    if (session.undo()) afterEdit("undo");
 }
 
 // Arrows move, Enter or Space opens the viewer, Esc closes it (or clears the
@@ -2147,6 +2353,17 @@ function onKey(event) {
     if (!session || el.section.classList.contains("hidden")) return;
     const tag = event.target.tagName;
     if (event.isComposing || tag === "VIDEO" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (pasteDialog.open || event.target.isContentEditable) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.repeat && window.getSelection()?.isCollapsed) {
+        const key = event.key.toLowerCase();
+        const copy = key === "c" && !event.shiftKey && (viewing !== null || annotationTargets().length === 1);
+        const paste = key === "v" && clipboard?.data.fields.length && annotationTargets().length;
+        if (copy || paste) {
+            event.preventDefault();
+            annotate(copy ? "copy" : event.shiftKey ? "choose" : "paste");
+            return;
+        }
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
         undo();

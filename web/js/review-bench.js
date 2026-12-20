@@ -210,7 +210,7 @@ function frameStats(times) {
 // Open the viewer on the first tile, then step five times: each until the new
 // file is on screen.
 async function viewer() {
-    const name = () => document.querySelector(".rv-viewer-name")?.firstChild?.textContent;
+    const name = () => document.querySelector(".rv-viewer-name")?.firstChild?.textContent?.trimEnd();
     // The viewer marks the file it is showing; ready once that is the file
     // named in the side panel and its picture or video can be drawn.
     const ready = () => {

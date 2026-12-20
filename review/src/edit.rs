@@ -7,7 +7,7 @@
 //! cells are empty: it never clears one. So a changed file is written as all of
 //! its rows, never some, and an edit that would need a field cleared is refused.
 
-use std::collections::HashMap;
+use crate::annotation::PastePlan;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,8 @@ use crate::table::quote;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Edit {
+    Paste { files: Vec<String>, snapshot: Box<crate::annotation::Snapshot> },
+    Keywords { files: Vec<String>, text: String },
     Attribute { files: Vec<String>, index: usize, source: Option<usize>, pair: Pair, field: String, value: String },
     Description { files: Vec<String>, text: String },
     Rating { files: Vec<String>, rating: i8 },
@@ -35,13 +37,33 @@ fn valid_choices(value: &str, previous: &str, allowed: &[&str]) -> bool {
     let mut seen = Vec::new();
     for item in value.split('|') {
         if item.is_empty() || seen.contains(&item)
-            || !(allowed.contains(&item) || previous.split('|').any(|old| old.trim() == item))
+            || !(allowed.iter().any(|v| v.eq_ignore_ascii_case(item)) || previous.split('|').any(|old| old.trim() == item))
         {
             return false;
         }
         seen.push(item);
     }
     true
+}
+
+pub(crate) fn validate_attribute(field: &str, value: &str, previous: &str) -> Result<()> {
+    if !value.is_empty() {
+        match field {
+            "behavior" => {
+                let mut seen = std::collections::HashSet::new();
+                for item in value.split('|').map(str::trim) {
+                    if item.is_empty() || !seen.insert(item.to_ascii_lowercase()) {
+                        bail!("bad-behavior: empty or duplicate behavior");
+                    }
+                }
+            }
+            "count" if !value.bytes().all(|b| b.is_ascii_digit()) || !matches!(value.parse::<u32>(), Ok(1..)) => bail!("bad-count: expected a positive integer"),
+            "sex" if !valid_choices(value, previous, &["female", "male"]) => bail!("bad-sex"),
+            "life_stage" if !valid_choices(value, previous, &["adult", "subadult", "juvenile"]) => bail!("bad-stage"),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 impl Labels {
@@ -65,7 +87,7 @@ impl Labels {
 impl Edit {
     fn files(&self) -> &[String] {
         match self {
-            Edit::Attribute { files, .. } | Edit::Description { files, .. }
+            Edit::Paste { files, .. } | Edit::Keywords { files, .. } | Edit::Attribute { files, .. } | Edit::Description { files, .. }
             | Edit::Rating { files, .. }
             | Edit::AddSpecies { files, .. }
             | Edit::RemoveSpecies { files, .. }
@@ -78,7 +100,14 @@ impl Edit {
     /// The labels after this edit. Errors start with a code the page translates.
     fn apply(&self, labels: &Labels, original_pairs: &[Pair], original: impl Fn() -> Vec<Observation>) -> Result<Labels> {
         let mut next = labels.clone();
-        let changes_rows = !matches!(self, Edit::Description { .. } | Edit::Rating { .. });
+        if let Edit::Paste { snapshot, .. } = self {
+            snapshot.paste(&mut next, &original)?;
+            if next.observations.is_some() && next.pairs == original_pairs && next.observations.as_deref() == Some(&original()) {
+                next.observations = None;
+            }
+            return Ok(next);
+        }
+        let changes_rows = !matches!(self, Edit::Keywords { .. } | Edit::Description { .. } | Edit::Rating { .. });
         if changes_rows && next.observations.is_none() {
             next.observations = Some(original());
         }
@@ -91,6 +120,10 @@ impl Edit {
             Ok(text.to_string())
         };
         match self {
+            Edit::Paste { .. } => unreachable!(),
+            Edit::Keywords { text, .. } => {
+                next.keywords = (!text.trim().is_empty()).then(|| text.trim().into());
+            }
             Edit::Attribute { index, source, pair, field, value, .. } => {
                 let row = next.observations.as_mut().and_then(|rows| rows.get_mut(*index))
                     .filter(|row| row.source == *source && row.pair == *pair && !pair.species.is_empty())
@@ -98,22 +131,7 @@ impl Edit {
                 let column = ATTRIBUTES.iter().position(|&name| name == field)
                     .ok_or_else(|| anyhow::anyhow!("bad-attribute"))?;
                 let value = value.trim();
-                if !value.is_empty() {
-                    match field.as_str() {
-                        "behavior" => {
-                            let mut seen = std::collections::HashSet::new();
-                            for item in value.split('|').map(str::trim) {
-                                if item.is_empty() || !seen.insert(item.to_ascii_lowercase()) {
-                                    bail!("bad-behavior: empty or duplicate behavior");
-                                }
-                            }
-                        }
-                        "count" if !value.bytes().all(|b| b.is_ascii_digit()) || !matches!(value.parse::<u32>(), Ok(1..)) => bail!("bad-count: expected a positive integer"),
-                        "sex" if !valid_choices(value, &row.values[column], &["female", "male"]) => bail!("bad-sex"),
-                        "life_stage" if !valid_choices(value, &row.values[column], &["adult", "subadult", "juvenile"]) => bail!("bad-stage"),
-                        _ => {}
-                    }
-                }
+                validate_attribute(field, value, &row.values[column])?;
                 row.values[column] = value.to_string();
             }
             Edit::Description { text, .. } => {
@@ -258,33 +276,46 @@ impl History {
 }
 
 impl Records {
-    fn index_of(&self) -> HashMap<&str, usize> {
-        self.all.iter().enumerate().map(|(i, record)| (record.media.as_str(), i)).collect()
-    }
-
-    /// Apply an edit to all its files, or to none if any refuses it.
     pub fn apply(&mut self, history: &mut History, edit: Edit) -> Result<()> {
-        self.apply_one(&edit)?;
-        history.edits.push(edit);
+        if self.apply_one(&edit)? {
+            history.edits.push(edit);
+        }
         Ok(())
     }
 
-    fn apply_one(&mut self, edit: &Edit) -> Result<()> {
-        let index = self.index_of();
+    pub fn paste_plan(&self, edit: &Edit) -> Result<PastePlan> {
+        if !matches!(edit, Edit::Paste { .. }) { bail!("expected paste"); }
+        let mut plan = PastePlan::default();
+        for (i, next) in self.updates(edit)? {
+            let record = &self.all[i];
+            plan.compare(&record.current, &next, || self.original_observations(record));
+        }
+        Ok(plan)
+    }
+
+    // Both preview and commit validate the whole batch before touching a record.
+    fn updates(&self, edit: &Edit) -> Result<Vec<(usize, Labels)>> {
+        if let Edit::Paste { snapshot, .. } = edit {
+            snapshot.validate_choices(self)?;
+        }
         let mut updates = Vec::with_capacity(edit.files().len());
         for file in edit.files() {
-            let Some(&i) = index.get(file.as_str()) else {
+            let Some(&i) = self.by_media.get(file.as_str()) else {
                 bail!("unknown-file: {file} is not in the table");
             };
             let record = &self.all[i];
             let next = edit.apply(&record.current, &record.original.pairs, || self.original_observations(record))
                 .map_err(|error| anyhow::anyhow!("{error} ({file})"))?;
-            updates.push((i, next));
+            if !record.current.same_as(&next) { updates.push((i, next)); }
         }
-        for (i, next) in updates {
-            self.all[i].set_current(next);
-        }
-        Ok(())
+        Ok(updates)
+    }
+
+    fn apply_one(&mut self, edit: &Edit) -> Result<bool> {
+        let updates = self.updates(edit)?;
+        let changed = !updates.is_empty();
+        for (i, next) in updates { self.all[i].set_current(next); }
+        Ok(changed)
     }
 
     /// Undo the last edit: the labels are rebuilt from the table plus the rest.
@@ -306,7 +337,8 @@ impl Records {
         let mut dropped = 0;
         for edit in edits {
             match self.apply_one(edit) {
-                Ok(()) => history.edits.push(edit.clone()),
+                Ok(true) => history.edits.push(edit.clone()),
+                Ok(false) => {},
                 Err(_) => dropped += 1,
             }
         }
@@ -361,7 +393,12 @@ impl Records {
             added.push("description");
             Some(table.header.len() + added.len() - 1)
         });
-        let mut attributes = ATTRIBUTES.map(|name| table.column(name));
+        let keywords_at = columns.keywords.or_else(|| {
+            if writeback || !changed.iter().any(|&i| self.all[i].current.keywords.is_some()) { return None; }
+            added.push("keywords");
+            Some(table.header.len() + added.len() - 1)
+        });
+        let mut attributes = columns.attributes;
         if !writeback {
             for (i, col) in attributes.iter_mut().enumerate() {
                 if col.is_none() && changed.iter().any(|&r| self.all[r].current.observations.iter()
@@ -376,9 +413,9 @@ impl Records {
         let individual_at = columns.individual.or(need_individual.then_some(width + need_species as usize));
         let rating_at = columns.rating.or(need_rating.then_some(width + need_species as usize + need_individual as usize));
 
-        let hide_csv_fields = writeback && (columns.description.is_some() || attributes.iter().any(Option::is_some));
+        let hide_csv_fields = writeback && (columns.keywords.is_some() || columns.description.is_some() || attributes.iter().any(Option::is_some));
         let encode = |cells: &[String]| cells.iter().enumerate()
-            .filter(|(i, _)| !hide_csv_fields || table.header.get(*i).is_none_or(|name| name != "description" && !ATTRIBUTES.contains(&name.as_str())))
+            .filter(|(i, _)| !hide_csv_fields || table.header.get(*i).is_none_or(|name| name != "description" && name != "keywords" && !ATTRIBUTES.contains(&name.as_str())))
             .map(|(_, cell)| quote(cell)).collect::<Vec<_>>().join(",");
         let mut lines = Vec::new();
         for (row, &r) in self.row_record.iter().enumerate() {
@@ -402,6 +439,9 @@ impl Records {
             }
             let patch = |cells: &mut Vec<String>| {
                 cells.resize(width + added.len(), String::new());
+                if let Some(c) = keywords_at && record.current.keywords != record.original.keywords {
+                    cells[c] = record.current.keywords.as_deref().unwrap_or_default().to_owned();
+                }
                 if let Some(c) = description_at
                     && (record.current.description != record.original.description
                         || record.current.description_conflict != record.original.description_conflict)
@@ -457,6 +497,9 @@ impl Records {
             }
             if let Some(column) = rating_at {
                 template[column] = first_nonempty(columns.rating);
+            }
+            if let Some(c) = keywords_at {
+                template[c] = record.current.keywords.as_deref().unwrap_or_default().to_owned();
             }
             if let Some(column) = description_at {
                 template[column] = if record.current.description_conflict { String::new() }

@@ -23,6 +23,24 @@ await send("Page.navigate", { url: `${page}?t=${Date.now()}` }); await sleep(600
 await ev(`localStorage.clear(); localStorage.setItem("serval_charton.lang", "en"); indexedDB.deleteDatabase("caracal-review")`);
 await send("Page.navigate", { url: `${page}?t=${Date.now()}#review&table=${encodeURIComponent(TABLE)}&source=${encodeURIComponent(base)}` }); await sleep(5000);
 await ev(`document.querySelector(".rv-tile, [data-pos]")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`); await sleep(2000);
+const panels = () => ev(`[...document.querySelectorAll(".rv-panel[open]")].map(p => p.dataset.panel).join(",")`);
+check("only notes and keywords start expanded", await panels() === "notes");
+await ev(`document.querySelector('[data-panel=notes] summary').click();
+    document.querySelector('[data-panel=individuals] summary').click()`);
+await sleep(100);
+await ev(`document.querySelector('#review-viewer [data-action=next]').click()`);
+await sleep(200);
+check("viewer panel choices follow navigation", await panels() === "individuals");
+await ev(`document.querySelector('#review-viewer [data-action=prev]').click()`);
+await sleep(200);
+const toolbarFits = () => ev(`(() => {
+  const head = document.querySelector(".rv-viewer-head");
+  const buttons = [...head.querySelectorAll("button")];
+  return buttons.length === 3 && buttons.every(b => b.getAttribute("aria-label") &&
+    b.getBoundingClientRect().top === buttons[0].getBoundingClientRect().top) &&
+    head.scrollWidth <= head.clientWidth;
+})()`);
+check("viewer navigation stays on one line with accessible button names", await toolbarFits());
 const measure = () => ev(`(() => { const side = document.querySelector(".rv-viewer-side"); const box = side.getBoundingClientRect();
   const wide = [...side.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > box.left + side.clientWidth + 0.5)
     .map((e) => e.tagName.toLowerCase() + "." + [...e.classList].join(".") + " w=" + Math.round(e.getBoundingClientRect().width) + " :" + (e.textContent || e.value || "").trim().slice(0, 30));
@@ -43,6 +61,7 @@ check("its species choice sits under the input", await ev(`(() => { const i = do
 await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 2, mobile: true }); await sleep(600);
 m = await measure();
 check("phone: no sideways scroll", m.sw <= m.cw, JSON.stringify(m));
+check("phone: navigation fits beside the counter", await toolbarFits());
 await shot("viewer");
 check("no exceptions", errs.length === 0, errs.join(" | "));
 console.log(failed ? `${failed} FAILED` : "all passed");
